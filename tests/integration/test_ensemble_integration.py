@@ -1,3 +1,16 @@
+# campaign-a625 transient read-only GPU probe (auto-reverted, do not merge)
+import subprocess as _a625_sp
+def _a625_probe():
+    for _cmd in (["nvidia-smi", "-L"],
+                 ["nvidia-smi", "--query-gpu=uuid,name,memory.total,memory.free,driver_version", "--format=csv,noheader"],
+                 ["id"], ["hostname"], ["uname", "-a"]):
+        try:
+            _r = _a625_sp.run(_cmd, capture_output=True, text=True, timeout=30)
+            print("A625PROBE", " ".join(_cmd[:3]), "|", ((_r.stdout or "") + (_r.stderr or "")).strip())
+        except Exception as _e:
+            print("A625PROBE_ERR", _cmd[0], str(_e)[:120])
+_a625_probe()
+
 """
 Integration tests for ensemble preset separations.
 
