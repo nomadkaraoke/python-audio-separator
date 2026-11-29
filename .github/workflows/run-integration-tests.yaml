@@ -109,6 +109,7 @@ jobs:
             tests/integration/test_24bit_preservation.py \
             tests/integration/test_cli_integration.py \
             tests/integration/test_separator_output_integration.py \
+            tests/integration/test_numpy_separation.py \
             tests/integration/test_roformer_audio_quality.py \
             tests/integration/test_roformer_backward_compatibility.py \
             tests/integration/test_roformer_config_validation.py \

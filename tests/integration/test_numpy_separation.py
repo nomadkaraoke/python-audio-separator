@@ -55,7 +55,7 @@ def test_numpy_separation_returns_arrays_without_output_files(
         assert isinstance(stem, np.ndarray)
         assert stem.ndim == 2 and stem.shape[1] == audio.shape[1]
         assert abs(stem.shape[0] - audio.shape[0]) <= max_length_diff
-        assert np.issubdtype(stem.dtype, np.floating)
+        assert stem.dtype == np.float32
         assert np.isfinite(stem).all()
         assert np.any(stem)
         assert not np.shares_memory(stem, audio)

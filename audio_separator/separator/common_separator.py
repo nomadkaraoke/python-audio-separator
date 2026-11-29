@@ -207,9 +207,11 @@ class CommonSeparator:
         source = validate_audio_source(source)
         if source.size == 0 or not np.isfinite(source).all():
             raise InvalidAudioDataError("Stem contains empty or non-finite audio")
-        return spec_utils.normalize(
-            wave=source, max_peak=self.normalization_threshold, min_peak=self.amplification_threshold
-        ).copy()
+        # np.array copies, so callers own the result; float32 keeps one dtype across architectures.
+        return np.array(
+            spec_utils.normalize(wave=source, max_peak=self.normalization_threshold, min_peak=self.amplification_threshold),
+            dtype=np.float32,
+        )
 
     def cached_sources_clear(self):
         """

@@ -92,6 +92,7 @@ def test_vr_numpy_returns_stereo_arrays_without_audio_io(make_vr_numpy_separator
     for stem in stems.values():
         assert stem.ndim == 2 and stem.shape[1] == 2
         assert abs(stem.shape[0] - audio.shape[0]) <= MAX_LENGTH_DIFF
+        assert stem.dtype == np.float32
         assert np.isfinite(stem).all()
         assert np.any(stem)
         assert not np.shares_memory(stem, audio)
