@@ -5,12 +5,9 @@ import torch
 import numpy as np
 from audio_separator.separator.common_separator import CommonSeparator
 from audio_separator.separator.uvr_lib_v5.demucs.apply import apply_model, demucs_segments
-from audio_separator.separator.uvr_lib_v5.demucs.hdemucs import HDemucs
 from audio_separator.separator.uvr_lib_v5.demucs.pretrained import get_model as get_demucs_model
 from audio_separator.separator.uvr_lib_v5 import spec_utils
 from audio_separator.separator.uvr_lib_v5.device_utils import mps_accumulation_budget_bytes, should_accumulate_on_device
-
-DEMUCS_4_SOURCE = ["drums", "bass", "other", "vocals"]
 
 DEMUCS_2_SOURCE_MAPPER = {CommonSeparator.INST_STEM: 0, CommonSeparator.VOCAL_STEM: 1}
 DEMUCS_4_SOURCE_MAPPER = {CommonSeparator.BASS_STEM: 0, CommonSeparator.DRUM_STEM: 1, CommonSeparator.OTHER_STEM: 2, CommonSeparator.VOCAL_STEM: 3}
@@ -92,6 +89,21 @@ class DemucsSeparator(CommonSeparator):
 
         self.logger.info("Demucs Separator initialisation complete")
 
+    def _ensure_model_loaded(self):
+        """Load Demucs weights once and retain them for subsequent separations."""
+        if self.demucs_model_instance is not None:
+            return
+
+        self.logger.debug("Loading model for demixing...")
+        model_path = Path(self.model_path)
+        model = get_demucs_model(name=model_path.stem, repo=model_path.parent)
+        model = demucs_segments(self.segment_size, model)
+        model.to(self.torch_device)
+        model.eval()
+        self.demucs_model_instance = model
+
+        self.logger.debug("Model loaded and set to evaluation mode.")
+
     def separate(self, audio_file_path, custom_output_names=None, *, return_numpy=False):
         """
         Separates the audio file into its component stems using the Demucs model.
@@ -122,36 +134,20 @@ class DemucsSeparator(CommonSeparator):
 
         self.logger.debug(f"Mix prepared for demixing. Shape: {mix.shape}")
 
-        self.logger.debug("Loading model for demixing...")
-
-        separation_failed = False
         try:
-            self.demucs_model_instance = HDemucs(sources=DEMUCS_4_SOURCE)
-            self.demucs_model_instance = get_demucs_model(name=os.path.splitext(os.path.basename(self.model_path))[0], repo=Path(os.path.dirname(self.model_path)))
-            self.demucs_model_instance = demucs_segments(self.segment_size, self.demucs_model_instance)
-            self.demucs_model_instance.to(self.torch_device)
-            self.demucs_model_instance.eval()
-
-            self.logger.debug("Model loaded and set to evaluation mode.")
-
+            self._ensure_model_loaded()
             source = self.demix_demucs(mix)
         except BaseException:
-            separation_failed = True
-            raise
-        finally:
-            if hasattr(self, "demucs_model_instance"):
-                del self.demucs_model_instance
+            self.demucs_model_instance = None
             try:
                 self.clear_gpu_cache()
             except Exception as cleanup_error:
-                if not separation_failed:
-                    raise
                 self.logger.warning(
-                    "Failed to clear the GPU cache after Demucs inference failed: %s",
+                    "Failed to clear the GPU cache after Demucs model loading or inference failed: %s",
                     cleanup_error,
                     exc_info=True,
                 )
-            self.logger.debug("Model and GPU cache cleared after demixing.")
+            raise
 
         output_files = []
         self.logger.debug("Processing output files...")

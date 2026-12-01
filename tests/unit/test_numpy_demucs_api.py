@@ -30,7 +30,6 @@ def demucs_numpy_separator(tmp_path, monkeypatch):
             Mock(side_effect=AssertionError("Unexpected audio file read")),
         )
     # Only model loading and inference are mocked; stem mapping and post-processing run for real.
-    monkeypatch.setattr(demucs_separator, "HDemucs", Mock())
     monkeypatch.setattr(demucs_separator, "get_demucs_model", Mock())
     monkeypatch.setattr(demucs_separator, "demucs_segments", lambda segment_size, model: model)
 
@@ -48,6 +47,7 @@ def demucs_numpy_separator(tmp_path, monkeypatch):
     model.model_name = "test"
     model.model_path = str(tmp_path / "test.yaml")
     model.segment_size = "Default"
+    model.demucs_model_instance = None
     model.demucs_source_map = DEMUCS_4_SOURCE_MAPPER
     model.demix_demucs = Mock(side_effect=fake_demix(4))
     model.clear_gpu_cache = Mock()
@@ -92,7 +92,7 @@ def test_demucs_numpy_converts_mono_to_stereo(demucs_numpy_separator):
         np.testing.assert_array_equal(stem[:, 0], stem[:, 1])
 
 
-def test_demucs_file_mode_still_loads_and_writes_audio_files(demucs_numpy_separator, monkeypatch, tmp_path):
+def test_demucs_reuses_the_model_across_file_and_numpy_separations(demucs_numpy_separator, monkeypatch, tmp_path):
     model = demucs_numpy_separator.model_instance
     model.output_format = "FLAC"
     model.write_audio = Mock()
@@ -100,8 +100,41 @@ def test_demucs_file_mode_still_loads_and_writes_audio_files(demucs_numpy_separa
     monkeypatch.setattr("audio_separator.separator.common_separator.librosa.load", load)
     input_path = str(tmp_path / "song.flac")
 
-    output_files = model.separate(input_path)
+    output_files = demucs_numpy_separator.separate(input_path)
 
     assert output_files == [f"song_({name})_test.flac" for name in ("Bass", "Drums", "Other", "Vocals")]
     assert load.call_args.args[0] == input_path
     assert model.write_audio.call_count == 4
+
+    stems = demucs_numpy_separator.separate_numpy(np.full((32, 2), 0.5, dtype=np.float32), 44100)
+
+    assert set(stems) == STEMS_BY_SOURCE_COUNT[4]
+    load.assert_called_once()
+    assert model.write_audio.call_count == 4
+    demucs_separator.get_demucs_model.assert_called_once_with(name="test", repo=tmp_path)
+    loaded_model = demucs_separator.get_demucs_model.return_value
+    loaded_model.to.assert_called_once_with(model.torch_device)
+    loaded_model.eval.assert_called_once_with()
+    assert model.demucs_model_instance is loaded_model
+
+
+def test_demucs_retries_after_model_setup_fails(demucs_numpy_separator):
+    model = demucs_numpy_separator.model_instance
+    partial_model = Mock()
+    partial_model.to.side_effect = RuntimeError("device transfer failed")
+    ready_model = Mock()
+    load_model = demucs_separator.get_demucs_model
+    load_model.side_effect = [partial_model, ready_model]
+    audio = np.full((32, 2), 0.5, dtype=np.float32)
+
+    with pytest.raises(RuntimeError, match="device transfer failed"):
+        demucs_numpy_separator.separate_numpy(audio, 44100)
+
+    assert model.demucs_model_instance is None
+    model.demix_demucs.assert_not_called()
+
+    stems = demucs_numpy_separator.separate_numpy(audio, 44100)
+
+    assert set(stems) == STEMS_BY_SOURCE_COUNT[4]
+    assert load_model.call_count == 2
+    assert model.demucs_model_instance is ready_model
