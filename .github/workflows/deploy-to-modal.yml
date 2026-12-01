@@ -43,6 +43,8 @@ jobs:
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          # Modal clients no longer support image builder 2024.10 (the workspace default).
+          MODAL_IMAGE_BUILDER_VERSION: "2025.06"
         run: |
           modal deploy audio_separator/remote/deploy_modal.py
 
