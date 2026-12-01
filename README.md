@@ -631,7 +631,7 @@ You only need to load a model when choosing or changing models. See example belo
 
 Consecutive calls to `load_model()` with the same single model filename reuse the loaded instance. Call `load_model(..., force_reload=True)` after changing settings that are captured when the model is loaded. Multi-model ensembles keep their existing loading behavior.
 
-The reused model and its weights stay in memory until another model replaces them or the `Separator` is released. Demucs is the exception: it still loads and releases its internal network inside each `separate()` call.
+The reused model and its weights stay in memory until another model replaces them or the `Separator` is released. Demucs loads its weights on the first separation and reuses them in subsequent calls. A Demucs inference failure releases the weights so the next call can reload them.
 
 ```python
 from audio_separator.separator import Separator
