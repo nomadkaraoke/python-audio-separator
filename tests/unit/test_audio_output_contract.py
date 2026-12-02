@@ -347,7 +347,7 @@ def test_soundfile_writer_writes_in_blocks(common_separator, tmp_path):
     assert sf.info(tmp_path / "long.ogg").frames == frames
 
 
-@pytest.mark.parametrize("output_format", ["wav", "flac", "aiff", "ogg"])
+@pytest.mark.parametrize("output_format", ["wav", "flac", "aiff", "aif", "caf", "w64", "ogg"])
 @pytest.mark.parametrize(
     ("input_subtype", "input_bit_depth"),
     [("PCM_16", 16), ("PCM_24", 24), ("FLOAT", 32), ("MPEG_LAYER_III", 16), ("VORBIS", 16), ("OPUS", 16)],
@@ -363,7 +363,7 @@ def test_soundfile_writer_handles_any_input_subtype(common_separator, tmp_path, 
     info = sf.info(tmp_path / f"stem.{output_format}")
     assert info.frames == 4410
     assert info.channels == channels
-    container = CommonSeparator.SOUNDFILE_FORMATS[output_format]
+    container = common_separator.soundfile_container(f"stem.{output_format}")
     assert info.subtype == common_separator.soundfile_output_subtype(container)
     assert list(tmp_path.iterdir()) == [tmp_path / f"stem.{output_format}"]
 
@@ -381,6 +381,7 @@ def test_soundfile_writer_handles_any_input_subtype(common_separator, tmp_path, 
         ("FLAC", "VORBIS", 16, "PCM_16"),
         ("AIFF", "OPUS", 16, "PCM_16"),
         ("OGG", "PCM_24", 24, "VORBIS"),
+        ("CAF", "PCM_24", 24, "PCM_24"),
         ("WAV", None, None, "PCM_16"),
     ],
 )
@@ -400,6 +401,24 @@ def test_soundfile_writer_uses_pydub_for_formats_soundfile_cannot_write(common_s
     common_separator.write_audio_soundfile(f"stem.{output_format}", np.full((4410, 2), 0.25, dtype=np.float32))
 
     assert (tmp_path / f"stem.{output_format}").stat().st_size > 0
+
+
+@pytest.mark.parametrize(
+    ("stem_path", "expected"),
+    [
+        ("stem.wav", "WAV"),
+        ("stem.FLAC", "FLAC"),
+        ("stem.aif", "AIFF"),
+        ("stem.caf", "CAF"),
+        ("stem.ogg", "OGG"),
+        ("stem.mp3", None),
+        ("stem.raw", None),
+        ("stem.m4a", None),
+        ("stem.opus", None),
+    ],
+)
+def test_soundfile_container(common_separator, stem_path, expected):
+    assert common_separator.soundfile_container(stem_path) == expected
 
 
 def test_soundfile_writer_delegates_unsupported_formats_to_pydub(common_separator):

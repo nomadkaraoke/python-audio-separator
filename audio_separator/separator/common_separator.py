@@ -57,8 +57,11 @@ class CommonSeparator:
 
     NON_ACCOM_STEMS = (VOCAL_STEM, OTHER_STEM, BASS_STEM, DRUM_STEM, GUITAR_STEM, PIANO_STEM, SYNTH_STEM, STRINGS_STEM, WOODWINDS_STEM, BRASS_STEM, WIND_INST_STEM)
 
-    # Output extensions write_audio_soundfile writes with soundfile, and their soundfile container.
-    SOUNDFILE_FORMATS = {"wav": "WAV", "flac": "FLAC", "aiff": "AIFF", "aif": "AIFF", "ogg": "OGG"}
+    # Extensions whose soundfile container has another name.
+    SOUNDFILE_FORMAT_ALIASES = {"AIF": "AIFF"}
+    # Containers soundfile can write that write_audio_soundfile still leaves to pydub: MP3 so
+    # output_bitrate applies, RAW because it has no default subtype.
+    SOUNDFILE_PYDUB_FORMATS = {"MP3", "RAW"}
     # write_audio_soundfile writes this many frames at a time.
     SOUNDFILE_BLOCK_FRAMES = 65536
 
@@ -444,7 +447,7 @@ class CommonSeparator:
         """
         self.logger.debug(f"Entering write_audio_soundfile with stem_path: {stem_path}")
 
-        container = self.SOUNDFILE_FORMATS.get(os.path.splitext(stem_path)[1].lower().lstrip("."))
+        container = self.soundfile_container(stem_path)
         if container is None:
             self.logger.info(f"soundfile can't write {stem_path}; using pydub for this format.")
             self.write_audio_pydub(stem_path, stem_source)
@@ -473,6 +476,14 @@ class CommonSeparator:
                 for start in range(0, len(stem_source), self.SOUNDFILE_BLOCK_FRAMES):
                     output_file.write(np.ascontiguousarray(stem_source[start : start + self.SOUNDFILE_BLOCK_FRAMES]))
         self.logger.debug(f"Exported audio file successfully to {target_path} with subtype {output_subtype}")
+
+    def soundfile_container(self, stem_path):
+        """The soundfile container for stem_path's extension, or None if write_audio_soundfile leaves it to pydub."""
+        extension = os.path.splitext(stem_path)[1].lstrip(".").upper()
+        container = self.SOUNDFILE_FORMAT_ALIASES.get(extension, extension)
+        if container in self.SOUNDFILE_PYDUB_FORMATS or container not in sf.available_formats():
+            return None
+        return container
 
     def soundfile_output_subtype(self, container):
         """
