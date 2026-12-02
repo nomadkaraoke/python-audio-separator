@@ -36,8 +36,8 @@ This implementation ensures that the output audio files from audio-separator pre
   - 32-bit: `pcm_s32le`
 
 #### Modified `write_audio_soundfile()` Method
-- Determines output subtype from `self.input_subtype` or `self.input_bit_depth`
-- Passes the subtype to `sf.write()` to preserve bit depth
+- Determines output subtype with `soundfile_output_subtype()`: the input's PCM/float subtype if the output container can write it, else `PCM_{bit depth}`, else PCM_24 for 32-bit input (FLAC has no FLOAT or PCM_32), else the container's default subtype (VORBIS for OGG)
+- Writes every format soundfile supports (WAV, FLAC, AIFF, OGG, CAF, W64...) with `sf.SoundFile` in blocks of `SOUNDFILE_BLOCK_FRAMES` (one large Vorbis write can crash libsndfile); MP3 (so `output_bitrate` applies) and formats soundfile can't write (M4A, Opus...) are written with pydub
 - Removed manual interleaving (soundfile handles multi-channel properly)
 
 ## Tests Created
