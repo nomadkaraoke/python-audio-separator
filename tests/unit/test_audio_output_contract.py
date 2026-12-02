@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
@@ -197,7 +197,7 @@ def test_audio_source_validation_rejects_invalid_channel_shape():
 def test_soundfile_failure_raises_audio_export_error_with_context(common_separator, tmp_path):
     backend_error = OSError("disk full")
 
-    with patch("audio_separator.separator.common_separator.sf.write", side_effect=backend_error):
+    with patch("audio_separator.separator.common_separator.sf.SoundFile", side_effect=backend_error):
         with pytest.raises(AudioExportError) as raised:
             common_separator.write_audio_soundfile("broken.wav", np.zeros((32, 2), dtype=np.float32))
 
@@ -214,7 +214,7 @@ def test_soundfile_failure_preserves_existing_target_and_removes_partial_file(co
         Path(path).write_bytes(b"partial")
         raise OSError("disk full")
 
-    with patch("audio_separator.separator.common_separator.sf.write", side_effect=write_partial_then_fail):
+    with patch("audio_separator.separator.common_separator.sf.SoundFile", side_effect=write_partial_then_fail):
         with pytest.raises(AudioExportError):
             common_separator.write_audio_soundfile(output_path.name, np.zeros((32, 2), dtype=np.float32))
 
@@ -322,11 +322,93 @@ def test_atomic_publish_applies_umask_to_new_target(common_separator, tmp_path):
 
 
 def test_zero_byte_backend_output_is_rejected_and_removed(common_separator, tmp_path):
-    with patch("audio_separator.separator.common_separator.sf.write", return_value=None):
+    with patch("audio_separator.separator.common_separator.sf.SoundFile", return_value=MagicMock()):
         with pytest.raises(AudioExportError, match="empty output"):
             common_separator.write_audio_soundfile("zero-byte.wav", np.zeros((32, 2), dtype=np.float32))
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_soundfile_writer_writes_in_blocks(common_separator, tmp_path):
+    # One large write overflows the stack in libsndfile's Vorbis encoder and kills the process.
+    block = CommonSeparator.SOUNDFILE_BLOCK_FRAMES
+    frames = 2 * block + 123
+    written = []
+    original_write = sf.SoundFile.write
+
+    def record_write(self, data):
+        written.append(len(data))
+        return original_write(self, data)
+
+    with patch.object(sf.SoundFile, "write", record_write):
+        common_separator.write_audio_soundfile("long.ogg", np.full((frames, 2), 0.25, dtype=np.float32))
+
+    assert written == [block, block, 123]
+    assert sf.info(tmp_path / "long.ogg").frames == frames
+
+
+@pytest.mark.parametrize("output_format", ["wav", "flac", "aiff", "ogg"])
+@pytest.mark.parametrize(
+    ("input_subtype", "input_bit_depth"),
+    [("PCM_16", 16), ("PCM_24", 24), ("FLOAT", 32), ("MPEG_LAYER_III", 16), ("VORBIS", 16), ("OPUS", 16)],
+)
+@pytest.mark.parametrize("channels", [1, 2])
+def test_soundfile_writer_handles_any_input_subtype(common_separator, tmp_path, output_format, input_subtype, input_bit_depth, channels):
+    common_separator.input_subtype = input_subtype
+    common_separator.input_bit_depth = input_bit_depth
+    stem = np.full((4410, channels), 0.25, dtype=np.float32)
+
+    common_separator.write_audio_soundfile(f"stem.{output_format}", stem if channels == 2 else stem[:, 0])
+
+    info = sf.info(tmp_path / f"stem.{output_format}")
+    assert info.frames == 4410
+    assert info.channels == channels
+    container = CommonSeparator.SOUNDFILE_FORMATS[output_format]
+    assert info.subtype == common_separator.soundfile_output_subtype(container)
+    assert list(tmp_path.iterdir()) == [tmp_path / f"stem.{output_format}"]
+
+
+@pytest.mark.parametrize(
+    ("output_format", "input_subtype", "input_bit_depth", "expected"),
+    [
+        ("WAV", "PCM_24", 24, "PCM_24"),
+        ("WAV", "FLOAT", 32, "FLOAT"),
+        ("WAV", "MPEG_LAYER_III", 16, "PCM_16"),
+        ("FLAC", "PCM_24", 24, "PCM_24"),
+        ("FLAC", "FLOAT", 32, "PCM_24"),
+        ("FLAC", "PCM_32", 32, "PCM_24"),
+        ("AIFF", "FLOAT", 32, "FLOAT"),
+        ("FLAC", "VORBIS", 16, "PCM_16"),
+        ("AIFF", "OPUS", 16, "PCM_16"),
+        ("OGG", "PCM_24", 24, "VORBIS"),
+        ("WAV", None, None, "PCM_16"),
+    ],
+)
+def test_soundfile_output_subtype(common_separator, output_format, input_subtype, input_bit_depth, expected):
+    common_separator.input_subtype = input_subtype
+    common_separator.input_bit_depth = input_bit_depth
+
+    assert common_separator.soundfile_output_subtype(output_format) == expected
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("output_format", ["mp3", "m4a", "opus"])
+def test_soundfile_writer_uses_pydub_for_formats_soundfile_cannot_write(common_separator, tmp_path, output_format):
+    common_separator.input_subtype = "PCM_24"
+    common_separator.input_bit_depth = 24
+
+    common_separator.write_audio_soundfile(f"stem.{output_format}", np.full((4410, 2), 0.25, dtype=np.float32))
+
+    assert (tmp_path / f"stem.{output_format}").stat().st_size > 0
+
+
+def test_soundfile_writer_delegates_unsupported_formats_to_pydub(common_separator):
+    stem = np.zeros((32, 2), dtype=np.float32)
+
+    with patch.object(common_separator, "write_audio_pydub") as write_audio_pydub:
+        common_separator.write_audio_soundfile("stem.mp3", stem)
+
+    write_audio_pydub.assert_called_once_with("stem.mp3", stem)
 
 
 def test_audio_output_errors_are_exported_from_separator_package_only():

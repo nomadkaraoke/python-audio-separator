@@ -57,6 +57,11 @@ class CommonSeparator:
 
     NON_ACCOM_STEMS = (VOCAL_STEM, OTHER_STEM, BASS_STEM, DRUM_STEM, GUITAR_STEM, PIANO_STEM, SYNTH_STEM, STRINGS_STEM, WOODWINDS_STEM, BRASS_STEM, WIND_INST_STEM)
 
+    # Output extensions write_audio_soundfile writes with soundfile, and their soundfile container.
+    SOUNDFILE_FORMATS = {"wav": "WAV", "flac": "FLAC", "aiff": "AIFF", "aif": "AIFF", "ogg": "OGG"}
+    # write_audio_soundfile writes this many frames at a time.
+    SOUNDFILE_BLOCK_FRAMES = 65536
+
     def __init__(self, config):
 
         self.logger: Logger = config.get("logger")
@@ -435,8 +440,15 @@ class CommonSeparator:
     def write_audio_soundfile(self, stem_path: str, stem_source):
         """
         Writes the separated audio source to a file using soundfile library.
+        Formats soundfile has no encoder for here (MP3, M4A, Opus...) are written with pydub instead.
         """
         self.logger.debug(f"Entering write_audio_soundfile with stem_path: {stem_path}")
+
+        container = self.SOUNDFILE_FORMATS.get(os.path.splitext(stem_path)[1].lower().lstrip("."))
+        if container is None:
+            self.logger.info(f"soundfile can't write {stem_path}; using pydub for this format.")
+            self.write_audio_pydub(stem_path, stem_source)
+            return
 
         stem_source = validate_audio_source(stem_source)
         stem_source = spec_utils.normalize(wave=stem_source, max_peak=self.normalization_threshold, min_peak=self.amplification_threshold)
@@ -449,47 +461,37 @@ class CommonSeparator:
             except Exception as e:
                 raise AudioExportError(f"Failed to prepare output directory for {stem_path}: {e}", path=stem_path, backend="soundfile") from e
 
-        # Determine the subtype based on the input audio's bit depth
-        output_subtype = None
-        if self.input_subtype:
-            output_subtype = self.input_subtype
-            self.logger.info(f"Using input subtype for output: {output_subtype}")
-        elif self.input_bit_depth:
-            # Map bit depth to subtype
-            if self.input_bit_depth == 16:
-                output_subtype = 'PCM_16'
-            elif self.input_bit_depth == 24:
-                output_subtype = 'PCM_24'
-            elif self.input_bit_depth == 32:
-                output_subtype = 'PCM_32'
-            else:
-                output_subtype = 'PCM_16'  # Default fallback
-            self.logger.info(f"Using output subtype based on bit depth: {output_subtype}")
-        else:
-            # Default to PCM_16 if no bit depth info available
-            output_subtype = 'PCM_16'
-            self.logger.warning("No bit depth info available, defaulting to PCM_16")
+        output_subtype = self.soundfile_output_subtype(container)
+        channels = 1 if stem_source.ndim == 1 else stem_source.shape[1]
+        self.logger.debug(f"Audio data shape for soundfile: {stem_source.shape}, subtype: {output_subtype}")
 
-        # Correctly interleave stereo channels if needed
-        if stem_source.ndim == 2 and stem_source.shape[1] == 2:
-            # If the audio is already interleaved, ensure it's in the correct order
-            # Check if the array is Fortran contiguous (column-major)
-            if stem_source.flags["F_CONTIGUOUS"]:
-                # Convert to C contiguous (row-major)
-                stem_source = np.ascontiguousarray(stem_source)
-            # No need to manually interleave for soundfile - it handles multi-channel properly
-            # Just ensure we don't have the wrong shape
-
-        self.logger.debug(f"Audio data shape for soundfile: {stem_source.shape}")
-
-        """
-        Write audio using soundfile (for formats other than M4A).
-        """
         target_path = stem_path
         with atomic_output_path(target_path, "soundfile") as temp_path:
-            # Specify the subtype to match input bit depth
-            sf.write(temp_path, stem_source, self.sample_rate, subtype=output_subtype)
+            # Write in blocks: one large write overflows the stack in libsndfile's Vorbis
+            # encoder (libsndfile 1.2.2), which kills the process without a Python exception.
+            with sf.SoundFile(temp_path, "w", self.sample_rate, channels, output_subtype, format=container) as output_file:
+                for start in range(0, len(stem_source), self.SOUNDFILE_BLOCK_FRAMES):
+                    output_file.write(np.ascontiguousarray(stem_source[start : start + self.SOUNDFILE_BLOCK_FRAMES]))
         self.logger.debug(f"Exported audio file successfully to {target_path} with subtype {output_subtype}")
+
+    def soundfile_output_subtype(self, container):
+        """
+        The input's subtype if the output container can write it, else the input's bit depth
+        as PCM, else PCM_24 for 32-bit input (FLAC has no FLOAT or PCM_32), else the
+        container's default subtype (e.g. VORBIS for OGG).
+        Only PCM/float subtypes are kept: sf.check_format also accepts subtypes libsndfile can
+        read but not write in that container, such as MPEG_LAYER_III in a WAV file.
+        """
+        candidates = [self.input_subtype, f"PCM_{self.input_bit_depth}" if self.input_bit_depth else None]
+        if self.input_bit_depth and self.input_bit_depth > 24:
+            candidates.append("PCM_24")
+        for subtype in candidates:
+            if subtype and subtype.startswith(("PCM_", "FLOAT", "DOUBLE")) and sf.check_format(container, subtype):
+                self.logger.info(f"Using output subtype: {subtype}")
+                return subtype
+        subtype = sf.default_subtype(container)
+        self.logger.info(f"Input subtype {self.input_subtype} can't be written to {container}; using {subtype}")
+        return subtype
 
     def clear_gpu_cache(self):
         """
