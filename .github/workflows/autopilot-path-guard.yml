@@ -1,0 +1,194 @@
+# Autopilot path guard (required check `autopilot-path-guard`).
+# GENERATED from the workspace repo: autopilot/ci/path_guard.py + risky_paths in autopilot/autopilot.toml.
+# Do not edit here. Re-render with `python -m autopilot.ci.path_guard render` and copy to every repo.
+# Autopilot-authored PRs (nomad-autopilot[bot]) that touch a risky path fail; everyone else passes.
+name: autopilot-path-guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  autopilot-path-guard:
+    name: autopilot-path-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out (Autopilot PRs only)
+        if: github.event.pull_request.user.login == 'nomad-autopilot[bot]'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed paths
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RISKY_GLOBS: '["infrastructure/**", "**/migrations/**", "**/*auth*", "**/*payment*", "**/*stripe*", ".github/workflows/**", ".github/actions/**", ".claude/**", "**/pulumi*"]'
+        run: |
+          python3 - <<'AUTOPILOT_PATH_GUARD'
+          """Autopilot path guard: the `autopilot-path-guard` required check in every Nomad repo.
+
+          A PR opened by the Autopilot GitHub App (author nomad-autopilot[bot]) fails this check when it touches a risky
+          path (infra, migrations, auth, payments, workflows, Claude config, Pulumi). Andrew merges those himself. PRs by
+          anyone else always pass.
+
+          This file is stdlib only: the workflow (autopilot/ci/autopilot-path-guard.yml) embeds it verbatim and runs it
+          with `python3 -`, because each repo is separate and can't import the workspace package. After editing this file or
+          `risky_paths` in autopilot.toml, re-render both generated files:
+
+              python -m autopilot.ci.path_guard render
+
+          then copy the workflow into each repo's .github/workflows/ (tests fail while they are out of date).
+
+          Changed files come from `git -c core.quotepath=off diff --name-only --no-renames -z BASE...HEAD`, so there is no 100-file cap and a rename
+          lists both its old and new path. Any error while listing files fails the check (closed).
+          """
+          from __future__ import annotations
+
+          import fnmatch
+          import json
+          import os
+          import subprocess
+          import sys
+
+          BOT_LOGIN = "nomad-autopilot[bot]"
+
+
+          def match(path: str, globs) -> str | None:
+              """The first glob a path matches, or None. Same rules as autopilot.ship._match (case-insensitive, `*` crosses
+              `/`, and a leading `**/` also matches at the top level)."""
+              low = path.lower()
+              for pat in globs:
+                  pl = pat.lower()
+                  if fnmatch.fnmatchcase(low, pl) or (pl.startswith("**/") and fnmatch.fnmatchcase(low, pl[3:])):
+                      return pat
+              return None
+
+
+          def check(author: str, files: list[str], globs: list[str]) -> tuple[bool, list[str]]:
+              """(ok, offending paths). Non-Autopilot authors always pass. An Autopilot PR with no listed files fails:
+              an empty list means the listing went wrong, not that nothing changed."""
+              if (author or "").lower() != BOT_LOGIN:
+                  return True, []
+              if not files:
+                  return False, []
+              bad = [f for f in dict.fromkeys(files) if match(f, globs)]
+              return not bad, bad
+
+
+          def parse_name_list(out: str) -> list[str]:
+              """NUL-separated `git diff -z --name-only` output. Names are taken verbatim (no stripping): with -z and
+              core.quotepath=off git never C-quotes, so non-ASCII, quotes and tabs reach the globs unchanged."""
+              return [n for n in out.split("\0") if n and n != "/dev/null"]
+
+
+          def changed_files(base: str, head: str) -> list[str]:
+              out = subprocess.run(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z",
+                                    f"{base}...{head}"], capture_output=True, check=True).stdout
+              return parse_name_list(out.decode("utf-8", errors="surrogateescape"))
+
+
+          def main() -> int:
+              author = os.environ.get("PR_AUTHOR", "")
+              if author.lower() != BOT_LOGIN:
+                  print(f"PR author {author!r} is not Autopilot: nothing to check.")
+                  return 0
+              try:
+                  globs = json.loads(os.environ["RISKY_GLOBS"])
+                  files = changed_files(os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
+              except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as e:
+                  print(f"autopilot-path-guard: could not list the changed files ({type(e).__name__}). Failing closed.")
+                  return 1
+              ok, bad = check(author, files, globs)
+              if ok:
+                  print(f"Autopilot PR touches {len(files)} file(s), none on a risky path.")
+                  return 0
+              if not bad:
+                  print("autopilot-path-guard: could not list the changed files (empty diff). Failing closed.")
+                  return 1
+              print("This Autopilot PR changes risky paths, so it needs Andrew to review and merge it:")
+              for f in bad:
+                  print(f"  {f}  (matches {match(f, globs)})")
+              return 1
+
+
+          # ---------------------------------------------------------------------------------------------- rendering
+          # Only used from the workspace (`python -m autopilot.ci.path_guard render`), never inside CI.
+
+          _WORKFLOW_HEAD = """\
+          # Autopilot path guard (required check `autopilot-path-guard`).
+          # GENERATED from the workspace repo: autopilot/ci/path_guard.py + risky_paths in autopilot/autopilot.toml.
+          # Do not edit here. Re-render with `python -m autopilot.ci.path_guard render` and copy to every repo.
+          # Autopilot-authored PRs (nomad-autopilot[bot]) that touch a risky path fail; everyone else passes.
+          name: autopilot-path-guard
+
+          on:
+            pull_request:
+              types: [opened, synchronize, reopened, ready_for_review]
+
+          permissions:
+            contents: read
+
+          jobs:
+            autopilot-path-guard:
+              name: autopilot-path-guard
+              runs-on: ubuntu-24.04
+              timeout-minutes: 10
+              steps:
+                - name: Check out (Autopilot PRs only)
+                  if: github.event.pull_request.user.login == 'nomad-autopilot[bot]'
+                  uses: actions/checkout@v4
+                  with:
+                    fetch-depth: 0
+                    persist-credentials: false
+                - name: Check changed paths
+                  env:
+                    PR_AUTHOR: @{{ github.event.pull_request.user.login }}
+                    BASE_SHA: @{{ github.event.pull_request.base.sha }}
+                    HEAD_SHA: @{{ github.event.pull_request.head.sha }}
+                    RISKY_GLOBS: '%s'
+                  run: |
+                    python3 - <<'AUTOPILOT_PATH_GUARD'
+          """
+          _WORKFLOW_TAIL = "          AUTOPILOT_PATH_GUARD\n"
+
+
+          def script_source() -> str:
+              with open(__file__, encoding="utf-8") as f:
+                  return f.read()
+
+
+          def render_workflow(globs: list[str]) -> str:
+              src = script_source()
+              expr = "$" + "{{"
+              if expr in src or any(ln.strip() == "AUTOPILOT_PATH_GUARD" for ln in src.splitlines()):
+                  raise ValueError("path_guard.py must not contain an Actions expression or the heredoc marker line")
+              globs_json = json.dumps(list(globs))
+              if "'" in globs_json:
+                  raise ValueError("risky_paths must not contain a single quote")
+              body = "".join(("          " + ln) if ln.strip() else "\n" for ln in src.splitlines(keepends=True))
+              head = (_WORKFLOW_HEAD % globs_json).replace("@{{", expr)  # '@{{' keeps Actions syntax out of this file
+              return head + body + _WORKFLOW_TAIL
+
+
+          def render(out_dir: str | None = None) -> None:
+              from autopilot.config import load_config  # workspace only
+              out = out_dir or os.path.dirname(os.path.abspath(__file__))
+              globs = load_config().risky_paths
+              with open(os.path.join(out, "risky_paths.json"), "w", encoding="utf-8") as f:
+                  f.write(json.dumps(globs, indent=2) + "\n")
+              with open(os.path.join(out, "autopilot-path-guard.yml"), "w", encoding="utf-8") as f:
+                  f.write(render_workflow(globs))
+
+
+          if __name__ == "__main__":
+              if sys.argv[1:] == ["render"]:
+                  render()
+                  sys.exit(0)
+              sys.exit(main())
+          AUTOPILOT_PATH_GUARD
