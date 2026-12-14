@@ -69,7 +69,10 @@ class Ensembler:
         elif self.algorithm == "uvr_min_spec":
             return self._ensemble_uvr(waveforms, spec_utils.MIN_SPEC)
         elif self.algorithm == "ensemble_wav":
-            return spec_utils.ensemble_wav(waveforms)
+            # UVR splits axis 0 into time chunks, while our waveforms are (channels, samples).
+            if max_length == 0:
+                return waveforms[0].copy()
+            return spec_utils.ensemble_wav([w.T for w in waveforms], split_size=min(240, max_length)).T
         else:
             raise ValueError(f"Unknown ensemble algorithm: {self.algorithm}")
 
