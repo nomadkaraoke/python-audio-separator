@@ -2,14 +2,19 @@
 # GENERATED from the workspace repo: autopilot/ci/path_guard.py + risky_paths in autopilot/autopilot.toml.
 # Do not edit here. Re-render with `python -m autopilot.ci.path_guard render` and copy to every repo.
 # Autopilot-authored PRs (nomad-autopilot[bot]) that touch a risky path fail; everyone else passes.
+#
+# pull_request_target: GitHub runs THIS file from the base branch, so a PR can't change the check by editing it.
+# The PR's code is never checked out or run: its commits are fetched into a bare repo as data only, and the
+# matcher runs with `python3 -I` from $RUNNER_TEMP. PR-controlled values reach it only through env.
 name: autopilot-path-guard
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   autopilot-path-guard:
@@ -17,46 +22,54 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out (Autopilot PRs only)
-        if: github.event.pull_request.user.login == 'nomad-autopilot[bot]'
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Check changed paths
+        working-directory: ${{ runner.temp }}
         env:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
           RISKY_GLOBS: '["infrastructure/**", "**/migrations/**", "**/*auth*", "**/*payment*", "**/*stripe*", ".github/workflows/**", ".github/actions/**", ".claude/**", "**/pulumi*"]'
         run: |
-          python3 - <<'AUTOPILOT_PATH_GUARD'
+          python3 -I - <<'AUTOPILOT_PATH_GUARD'
           """Autopilot path guard: the `autopilot-path-guard` required check in every Nomad repo.
 
           A PR opened by the Autopilot GitHub App (author nomad-autopilot[bot]) fails this check when it touches a risky
           path (infra, migrations, auth, payments, workflows, Claude config, Pulumi). Andrew merges those himself. PRs by
           anyone else always pass.
 
-          This file is stdlib only: the workflow (autopilot/ci/autopilot-path-guard.yml) embeds it verbatim and runs it
-          with `python3 -`, because each repo is separate and can't import the workspace package. After editing this file or
-          `risky_paths` in autopilot.toml, re-render both generated files:
+          This file is stdlib only: the workflow (autopilot/ci/autopilot-path-guard.yml) embeds it verbatim, because each repo
+          is separate and can't import the workspace package. After editing this file or `risky_paths` in autopilot.toml,
+          re-render both generated files:
 
               python -m autopilot.ci.path_guard render
 
           then copy the workflow into each repo's .github/workflows/ (tests fail while they are out of date).
 
-          Changed files come from `git -c core.quotepath=off diff --name-only --no-renames -z BASE...HEAD`, so there is no 100-file cap and a rename
-          lists both its old and new path. Any error while listing files fails the check (closed).
+          The PR never controls the check. The workflow triggers on `pull_request_target`, so GitHub runs the copy on the base
+          branch, not the PR's. Nothing from the PR is checked out or executed: the PR's commits are fetched into a bare repo
+          under $RUNNER_TEMP purely as data, and this script runs as `python3 -I -` from $RUNNER_TEMP, so no file in the PR
+          (a root `fnmatch.py`, say) can shadow a module. PR-controlled values reach it only as environment variables.
+
+          Changed files come from `git -c core.quotepath=off diff --name-only --no-renames -z BASE...HEAD`, so there is no
+          100-file cap and a rename lists both its old and new path. If the fetch or diff fails it falls back to the REST
+          listing (paginated, both sides of a rename); if that fails too, or hits the API's 3000-file cap, the check fails
+          closed.
           """
           from __future__ import annotations
 
+          import base64
           import fnmatch
           import json
           import os
           import subprocess
           import sys
+          import tempfile
+          import urllib.request
 
           BOT_LOGIN = "nomad-autopilot[bot]"
+          API_FILE_CAP = 3000  # GET /pulls/{n}/files lists at most this many files
 
 
           def match(path: str, globs) -> str | None:
@@ -87,21 +100,103 @@ jobs:
               return [n for n in out.split("\0") if n and n != "/dev/null"]
 
 
-          def changed_files(base: str, head: str) -> list[str]:
-              out = subprocess.run(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z",
-                                    f"{base}...{head}"], capture_output=True, check=True).stdout
+          def _git_env(token: str, server: str) -> dict:
+              """Environment for git: the token goes in an http header through GIT_CONFIG_* (never on a command line or in a
+              URL), and no user or system config is read."""
+              env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+              env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"})
+              if token:
+                  cred = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+                  env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{server.rstrip('/')}/.extraheader",
+                              "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {cred}"})
+              return env
+
+
+          def changed_files(base: str, head: str, remote: str, work: str, env: dict | None = None) -> list[str]:
+              """Fetch BASE and HEAD (commits and trees only, no blobs) into a fresh bare repo under `work` and list the
+              three-dot diff. A bare repo has no working tree, so nothing from the PR is ever checked out."""
+              git_dir = tempfile.mkdtemp(prefix="path-guard-", dir=work)
+
+              def git(*args):
+                  return subprocess.run(["git", "--git-dir", git_dir, *args], capture_output=True, check=True, env=env,
+                                        cwd=work, timeout=300).stdout
+
+              git("init", "-q", "--bare")
+              git("fetch", "-q", "--no-tags", "--filter=blob:none", remote, base, head)
+              out = git("-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
               return parse_name_list(out.decode("utf-8", errors="surrogateescape"))
 
 
-          def main() -> int:
-              author = os.environ.get("PR_AUTHOR", "")
+          def api_changed_files(get_page, get_head=None, head: str = "") -> list[str]:
+              """Fallback listing from GET /pulls/{n}/files. `get_page(page)` returns that page's JSON list. Both sides of a
+              rename count. Raises if the API's file cap is reached, because the list would be incomplete.
+
+              That endpoint lists the PR's CURRENT head, not the event's. `get_head()` returns the PR's head sha; it must
+              equal `head` both before and after paging, or a push mid-listing could pair this run with another revision's
+              files. Any mismatch raises (fail closed)."""
+              if get_head is not None and get_head() != head:
+                  raise ValueError("the PR head moved since this event: the API listing would describe another revision")
+              files: list[str] = []
+              page, total = 1, 0
+              while True:
+                  items = get_page(page)
+                  if not isinstance(items, list):
+                      raise ValueError("unexpected API response")
+                  for it in items:
+                      files += [it["filename"]] + ([it["previous_filename"]] if it.get("previous_filename") else [])
+                  total += len(items)
+                  if len(items) < 100:
+                      break
+                  page += 1
+              if total >= API_FILE_CAP:
+                  raise ValueError(f"PR lists {total} files, the API cap: the listing may be incomplete")
+              if get_head is not None and get_head() != head:
+                  raise ValueError("the PR head moved during the API listing")
+              return files
+
+
+          def _api_get(url: str, token: str):
+              req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                                         "User-Agent": "autopilot-path-guard",
+                                                         **({"Authorization": f"Bearer {token}"} if token else {})})
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.load(r)
+
+
+          def _api_page(api: str, repo: str, number: str, token: str):
+              return lambda page: _api_get(f"{api}/repos/{repo}/pulls/{int(number)}/files?per_page=100&page={page}", token)
+
+
+          def _api_head(api: str, repo: str, number: str, token: str):
+              return lambda: _api_get(f"{api}/repos/{repo}/pulls/{int(number)}", token)["head"]["sha"]
+
+
+          def list_files(env: dict) -> list[str]:
+              """git diff first, the REST listing if that fails. Raises if both fail."""
+              token = env.get("GH_TOKEN", "")
+              server = env.get("GITHUB_SERVER_URL", "https://github.com")
+              repo = env["GITHUB_REPOSITORY"]
+              work = env.get("RUNNER_TEMP") or tempfile.gettempdir()
+              try:
+                  return changed_files(env["BASE_SHA"], env["HEAD_SHA"], f"{server.rstrip('/')}/{repo}", work,
+                                       _git_env(token, server))
+              except (OSError, ValueError, subprocess.SubprocessError) as e:
+                  print(f"autopilot-path-guard: git diff failed ({type(e).__name__}); using the API listing.")
+              api = env.get("GITHUB_API_URL", "https://api.github.com")
+              return api_changed_files(_api_page(api, repo, env["PR_NUMBER"], token),
+                                       _api_head(api, repo, env["PR_NUMBER"], token), env["HEAD_SHA"])
+
+
+          def main(env=None) -> int:
+              env = os.environ if env is None else env
+              author = env.get("PR_AUTHOR", "")
               if author.lower() != BOT_LOGIN:
                   print(f"PR author {author!r} is not Autopilot: nothing to check.")
                   return 0
               try:
-                  globs = json.loads(os.environ["RISKY_GLOBS"])
-                  files = changed_files(os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
-              except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as e:
+                  globs = json.loads(env["RISKY_GLOBS"])
+                  files = list_files(env)
+              except Exception as e:  # noqa: BLE001 - any failure to list files fails the check
                   print(f"autopilot-path-guard: could not list the changed files ({type(e).__name__}). Failing closed.")
                   return 1
               ok, bad = check(author, files, globs)
@@ -125,14 +220,19 @@ jobs:
           # GENERATED from the workspace repo: autopilot/ci/path_guard.py + risky_paths in autopilot/autopilot.toml.
           # Do not edit here. Re-render with `python -m autopilot.ci.path_guard render` and copy to every repo.
           # Autopilot-authored PRs (nomad-autopilot[bot]) that touch a risky path fail; everyone else passes.
+          #
+          # pull_request_target: GitHub runs THIS file from the base branch, so a PR can't change the check by editing it.
+          # The PR's code is never checked out or run: its commits are fetched into a bare repo as data only, and the
+          # matcher runs with `python3 -I` from $RUNNER_TEMP. PR-controlled values reach it only through env.
           name: autopilot-path-guard
 
           on:
-            pull_request:
-              types: [opened, synchronize, reopened, ready_for_review]
+            pull_request_target:
+              types: [opened, synchronize, reopened, edited]
 
           permissions:
             contents: read
+            pull-requests: read
 
           jobs:
             autopilot-path-guard:
@@ -140,20 +240,17 @@ jobs:
               runs-on: ubuntu-24.04
               timeout-minutes: 10
               steps:
-                - name: Check out (Autopilot PRs only)
-                  if: github.event.pull_request.user.login == 'nomad-autopilot[bot]'
-                  uses: actions/checkout@v4
-                  with:
-                    fetch-depth: 0
-                    persist-credentials: false
                 - name: Check changed paths
+                  working-directory: @{{ runner.temp }}
                   env:
                     PR_AUTHOR: @{{ github.event.pull_request.user.login }}
+                    PR_NUMBER: @{{ github.event.pull_request.number }}
                     BASE_SHA: @{{ github.event.pull_request.base.sha }}
                     HEAD_SHA: @{{ github.event.pull_request.head.sha }}
+                    GH_TOKEN: @{{ github.token }}
                     RISKY_GLOBS: '%s'
                   run: |
-                    python3 - <<'AUTOPILOT_PATH_GUARD'
+                    python3 -I - <<'AUTOPILOT_PATH_GUARD'
           """
           _WORKFLOW_TAIL = "          AUTOPILOT_PATH_GUARD\n"
 
