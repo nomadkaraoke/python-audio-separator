@@ -13,6 +13,7 @@ from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
 from audio_separator.separator.execution_policy import AUTOCAST, FP32, NATIVE_FP16
 from audio_separator.separator.separator import Separator
 from audio_separator.separator.uvr_lib_v5.roformer import mel_band_roformer as mel_module
+from audio_separator.separator.uvr_lib_v5.roformer import rotary as rotary_module
 
 
 def _apple_gpu_is_virtualized() -> bool:
@@ -232,6 +233,30 @@ def test_mel_band_half_forward_keeps_cpu_silence_finite_and_zero():
     assert output.dtype == torch.float32
     assert torch.isfinite(output).all()
     assert torch.count_nonzero(output) == 0
+
+
+def test_mel_band_half_forward_rotates_in_float16_and_matches_cpu_fp32():
+    cpu_model = _tiny_mel_band_roformer()
+    half_model = _half_preserving_rotary_frequencies(copy.deepcopy(cpu_model))
+
+    sample_indices = torch.arange(8192, dtype=torch.float32)
+    audio = (
+        0.35 * torch.sin(2 * torch.pi * 440 * sample_indices / 44100) + 0.15 * torch.sin(2 * torch.pi * 880 * sample_indices / 44100)
+    ).unsqueeze(0)
+
+    with torch.no_grad():
+        reference = cpu_model(audio)
+        with patch.object(rotary_module, "apply_rotary_emb", side_effect=AssertionError("the float32 helper must not be used")):
+            output = half_model(audio)
+
+    error = output - reference
+    snr = 20 * torch.log10(reference.square().mean().sqrt() / error.square().mean().sqrt())
+
+    assert output.shape == reference.shape
+    assert torch.isfinite(output).all()
+    assert reference.square().mean().sqrt().item() > 1e-4
+    assert snr.item() > 30
+    torch.testing.assert_close(output, reference, rtol=0.1, atol=1e-3)
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is not available")

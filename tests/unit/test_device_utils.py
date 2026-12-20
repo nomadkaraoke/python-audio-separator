@@ -44,6 +44,49 @@ def test_autocast_support_handles_torch_without_availability_probe():
     autocast.assert_called_once_with(device_type="cpu", enabled=False)
 
 
+def test_autocast_enabled_tracks_the_active_region_for_a_device():
+    device = torch.device("cpu")
+
+    assert device_utils.autocast_enabled(device) is False
+
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        assert device_utils.autocast_enabled(device) is True
+
+        with torch.autocast(device_type="cpu", enabled=False):
+            assert device_utils.autocast_enabled(device) is False
+
+    assert device_utils.autocast_enabled(device) is False
+
+
+def test_autocast_enabled_is_false_without_querying_an_unsupported_backend():
+    with patch.object(device_utils.torch, "is_autocast_enabled", side_effect=AssertionError("must not be queried")) as query:
+        assert device_utils.autocast_enabled(torch.device("privateuseone")) is False
+
+    query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("device_type", "legacy_query", "expected"),
+    [
+        ("cuda", "is_autocast_enabled", True),
+        ("cpu", "is_autocast_cpu_enabled", True),
+        ("mps", None, False),
+    ],
+)
+def test_autocast_enabled_supports_torch_without_device_type_queries(device_type, legacy_query, expected):
+    def legacy_is_autocast_enabled(*args):
+        if args:
+            raise TypeError("is_autocast_enabled() takes no arguments (1 given)")
+        return legacy_query == "is_autocast_enabled"
+
+    with (
+        patch.object(device_utils, "supports_autocast", return_value=True),
+        patch.object(device_utils.torch, "is_autocast_enabled", side_effect=legacy_is_autocast_enabled),
+        patch.object(device_utils.torch, "is_autocast_cpu_enabled", return_value=legacy_query == "is_autocast_cpu_enabled"),
+    ):
+        assert device_utils.autocast_enabled(torch.device(device_type)) is expected
+
+
 @pytest.mark.parametrize("device_type", ["cpu", "cuda"])
 def test_standard_devices_are_supported_without_a_runtime_probe(device_type):
     with patch.object(device_utils.torch, "device") as device_constructor:

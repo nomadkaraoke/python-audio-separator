@@ -7,6 +7,7 @@ import torch
 from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
 from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import Transformer as BSTransformer
 from audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer import Transformer as MelBandTransformer
+from audio_separator.separator.uvr_lib_v5.roformer import rotary as rotary_module
 from rotary_embedding_torch import RotaryEmbedding
 
 
@@ -39,6 +40,26 @@ def test_regional_transformer_is_captured_as_one_dynamo_graph(transformer):
 
     assert explanation.graph_count == 1
     assert explanation.graph_break_count == 0
+
+
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs-rotary"])
+def test_native_half_regional_transformer_is_captured_as_one_dynamo_graph(transformer_class):
+    if version.parse(torch.__version__.split("+")[0]) < version.parse("2.6"):
+        pytest.skip("Regional compilation requires PyTorch 2.6 or newer")
+
+    rotary = RotaryEmbedding(dim=4)
+    transformer = transformer_class(dim=16, depth=1, dim_head=4, heads=2, rotary_embed=rotary, flash_attn=True).eval()
+    float32_frequencies = rotary.freqs.detach().clone()
+    transformer.half()
+    rotary.freqs.data = float32_frequencies
+
+    explanation = torch._dynamo.explain(transformer)(torch.randn(2, 8, 16).half())
+
+    assert explanation.graph_count == 1
+    assert explanation.graph_break_count == 0
+    # Tracing builds the float16 rotation tables inside the graph instead of on the embedding.
+    assert rotary.cached_freqs is None
+    assert not hasattr(rotary, rotary_module._HALF_ROTATION_TABLES_ATTR)
 
 
 def test_regional_compile_wraps_repeated_transformers():

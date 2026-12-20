@@ -11,6 +11,7 @@ from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
 from audio_separator.separator.execution_policy import NATIVE_FP16
 from audio_separator.separator.roformer.roformer_loader import RoformerLoader
 from audio_separator.separator.uvr_lib_v5.roformer import bs_roformer as bs_module
+from audio_separator.separator.uvr_lib_v5.roformer import rotary as rotary_module
 
 
 def _apple_gpu_is_virtualized() -> bool:
@@ -110,6 +111,28 @@ def test_bs_half_forward_keeps_silence_finite_and_zero_on_cpu():
     assert output.dtype == torch.float32
     assert torch.isfinite(output).all()
     assert torch.count_nonzero(output) == 0
+
+
+def test_bs_half_forward_rotates_in_float16_and_matches_float32_on_cpu():
+    cpu_model = _tiny_bs_roformer()
+    half_model = _half_preserving_rotary_frequencies(copy.deepcopy(cpu_model))
+    audio = _non_silent_audio()
+
+    with torch.no_grad():
+        reference = cpu_model(audio)
+        with patch.object(rotary_module, "apply_rotary_emb", side_effect=AssertionError("the float32 helper must not be used")):
+            output = half_model(audio)
+
+    error = output - reference
+    reference_rms = reference.square().mean().sqrt()
+    error_rms = error.square().mean().sqrt()
+    snr = 20 * torch.log10(reference_rms / error_rms)
+
+    assert output.shape == reference.shape
+    assert torch.isfinite(output).all()
+    assert reference_rms.item() > 1e-4
+    assert snr.item() > 30
+    torch.testing.assert_close(output, reference, rtol=0.1, atol=1e-3)
 
 
 def test_bs_native_fp16_is_selected_and_applied_on_mps():

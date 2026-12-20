@@ -64,6 +64,22 @@ def autocast_disabled(device: torch.device):
     return torch.autocast(device_type=device.type, enabled=False)
 
 
+def autocast_enabled(device: torch.device) -> bool:
+    """Return whether an autocast region is currently active for a device."""
+    if not supports_autocast(device):
+        return False
+
+    try:
+        return bool(torch.is_autocast_enabled(device.type))
+    except TypeError:
+        # PyTorch before 2.4 queries autocast per backend rather than by device type.
+        if device.type == "cuda":
+            return bool(torch.is_autocast_enabled())
+        if device.type == "cpu":
+            return bool(torch.is_autocast_cpu_enabled())
+        return False
+
+
 def _probe_complex_scatter_add(spectrum: torch.Tensor) -> None:
     """Exercise the complex scatter operation used by MelBand RoFormer."""
     source = spectrum[:, :2, :2]
