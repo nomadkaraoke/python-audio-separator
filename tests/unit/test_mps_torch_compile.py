@@ -11,6 +11,13 @@ from audio_separator.separator.uvr_lib_v5.roformer import rotary as rotary_modul
 from rotary_embedding_torch import RotaryEmbedding
 
 
+@pytest.fixture(autouse=True)
+def _forget_static_compile_shapes():
+    """The record of static shapes is shared by every separator in the process."""
+    with patch.dict(MDXCSeparator._static_compile_shapes, clear=True):
+        yield
+
+
 def _separator(*, use_torch_compile=True, policy_allows_compile=True):
     separator = object.__new__(MDXCSeparator)
     separator.logger = Mock()
@@ -18,6 +25,9 @@ def _separator(*, use_torch_compile=True, policy_allows_compile=True):
     separator._should_torch_compile = use_torch_compile and policy_allows_compile
     separator.effective_torch_compile = False
     separator.torch_device = torch.device("mps")
+    separator.model_path = "model.ckpt"
+    separator.roformer_model_type = "mel_band_roformer"
+    separator.effective_precision = "fp32"
     separator.model_run = Mock()
     separator.model_run.layers = torch.nn.ModuleList([torch.nn.ModuleList([torch.nn.Identity(), torch.nn.Identity()])])
     return separator
@@ -188,6 +198,96 @@ def test_mps_compiled_output_matches_eager_for_both_axes(transformer_class, prec
         torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
 
 
+def _run_chunk(separator, length):
+    separator.model_run.side_effect = lambda part: part
+    return separator._run_roformer_model(torch.zeros(2, length))
+
+
+def _compile_options(compile_module):
+    return [call.kwargs for call in compile_module.call_args_list]
+
+
+def test_mps_compiles_for_static_shapes():
+    separator = _separator()
+
+    with patch.object(torch.nn.Module, "compile", autospec=True) as compile_module:
+        separator._configure_model_compilation()
+        _run_chunk(separator, 100)
+        _run_chunk(separator, 100)
+
+    assert _compile_options(compile_module) == [{"dynamic": False}] * 2
+
+
+@pytest.mark.parametrize("device_type", ["cuda", "cpu"])
+def test_other_devices_keep_default_shape_handling(device_type):
+    separator = _separator()
+    separator.torch_device = torch.device(device_type)
+
+    with patch.object(torch.nn.Module, "compile", autospec=True) as compile_module:
+        separator._configure_model_compilation()
+        for length in (100, 200, 300, 400):
+            _run_chunk(separator, length)
+
+    assert _compile_options(compile_module) == [{}] * 2
+
+
+def test_mps_switches_to_dynamic_shapes_before_exhausting_the_graph_limit():
+    separator = _separator()
+
+    with patch.object(torch.nn.Module, "compile", autospec=True) as compile_module:
+        separator._configure_model_compilation()
+        for length in (100, 200, 100):
+            _run_chunk(separator, length)
+        assert _compile_options(compile_module) == [{"dynamic": False}] * 2
+
+        for length in (300, 400, 100):
+            _run_chunk(separator, length)
+
+    # Recompiled once for shapes of any length, not once per new length.
+    assert _compile_options(compile_module) == [{"dynamic": False}] * 2 + [{}] * 2
+    assert separator.effective_torch_compile is True
+
+
+def test_static_shapes_are_counted_across_separators_of_one_model_family():
+    def options_for(model_path, family="mel_band_roformer", precision="fp32"):
+        separator = _separator()
+        separator.model_path, separator.roformer_model_type, separator.effective_precision = model_path, family, precision
+        with patch.object(torch.nn.Module, "compile", autospec=True) as compile_module:
+            separator._configure_model_compilation()
+            _run_chunk(separator, 100)
+        return _compile_options(compile_module)[2:]
+
+    assert options_for("a.ckpt") == []
+    assert options_for("a.ckpt", precision="native_fp16") == []
+    # Dynamo keeps graphs per function, so a third combination no longer fits.
+    assert options_for("b.ckpt") == [{}] * 2
+    # A known combination reuses its graphs, and the other family has its own functions.
+    assert options_for("a.ckpt") == []
+    assert options_for("b.ckpt", family="bs_roformer") == []
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is not available")
+def test_mps_compilation_survives_many_chunk_lengths():
+    torch.manual_seed(0)
+    # Graphs compiled by other tests count towards the same process-wide limit.
+    torch._dynamo.reset()
+    transformer = _tiny_transformer(MelBandTransformer, norm_output=False).to("mps")
+    separator = _separator_for([transformer], "mps")
+    features = {length: torch.randn(3, length, 16, device="mps") for length in range(20, 32)}
+    separator.model_run.forward = lambda audio: transformer(features[audio.shape[-1]])[None]
+
+    with torch.no_grad():
+        eager = [transformer(x) for x in features.values()]
+        separator._configure_model_compilation()
+        with patch.object(torch._dynamo.config, "fail_on_recompile_limit_hit", True):
+            compiled = [separator._run_roformer_model(torch.zeros(2, length)) for length in features]
+
+    assert separator.effective_torch_compile is True
+    separator.logger.warning.assert_not_called()
+    for actual, expected in zip(compiled, eager, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
 def test_regional_compile_wraps_repeated_transformers():
     separator = _separator()
 
@@ -241,7 +341,7 @@ def test_regional_compile_falls_back_to_eager_when_compilation_fails():
     transformer_blocks[0]._compiled_call_impl = existing_call
     compile_calls = 0
 
-    def compile_then_fail(module):
+    def compile_then_fail(module, **kwargs):
         nonlocal compile_calls
         compile_calls += 1
         if compile_calls == 1:
@@ -265,7 +365,7 @@ def test_regional_compile_restores_original_calls_after_lazy_failure():
     for transformer, original_call in zip(transformer_blocks, original_calls, strict=True):
         transformer._compiled_call_impl = original_call
 
-    def install_compiled_call(module):
+    def install_compiled_call(module, **kwargs):
         module._compiled_call_impl = Mock()
 
     with patch.object(torch.nn.Module, "compile", autospec=True, side_effect=install_compiled_call):

@@ -220,7 +220,7 @@ Native float16 is currently verified only for MelBand RoFormer and BS-RoFormer o
 
 Regional compilation requires PyTorch 2.6 or newer. Older supported PyTorch releases keep the selected precision mode, warn, and continue with eager inference.
 
-On CUDA and CPU, regional compilation covers whole transformer blocks. On MPS it covers only normalization, rotary rotation, and attention-head gating, because PyTorch compiles `nn.Linear` to a slower MPS operation than the one eager inference uses. BS-RoFormer linear-attention blocks are the exception and are still compiled whole on MPS.
+On CUDA and CPU, regional compilation covers whole transformer blocks. On MPS it covers only normalization, rotary rotation, and attention-head gating, because PyTorch compiles `nn.Linear` to a slower MPS operation than the one eager inference uses. BS-RoFormer linear-attention blocks are the exception and are still compiled whole on MPS. MPS graphs are also specialized for the chunk length, which is faster for inputs longer than one chunk. After two different chunk shapes in one process, further shapes share a slightly slower graph that accepts any length.
 
 Compilation has a cold-start cost: the first separation for a new model or input shape can be slower while PyTorch builds and caches graphs. Verified MPS and CUDA measurements showed that autocast plus compilation can improve warm, repeated same-shape MelBand and BS-RoFormer inference, so this is a useful starting point for that workload:
 

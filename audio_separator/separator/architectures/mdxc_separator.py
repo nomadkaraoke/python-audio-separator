@@ -89,11 +89,20 @@ def _roformer_chunk_window(chunk_size, device=None):
     return torch.tensor(window, dtype=torch.float32, device=device)
 
 
+# Dynamo keeps at most eight graphs per function for the whole process. Every
+# chunk shape needs two, one each for the time and frequency transformers, so
+# this leaves half of them for the dynamic graphs that cover all other shapes.
+MAX_STATIC_COMPILE_SHAPES = 2
+
+
 class MDXCSeparator(CommonSeparator):
     """
     MDXCSeparator is responsible for separating audio sources using MDXC models.
     It initializes with configuration parameters and prepares the model for separation tasks.
     """
+
+    # Chunk shapes compiled with static shapes in this process, by model family.
+    _static_compile_shapes = {}
 
     def __init__(self, common_config, arch_config):
         # Any configuration values which can be shared between architectures should be set already in CommonSeparator,
@@ -269,9 +278,14 @@ class MDXCSeparator(CommonSeparator):
             (target, target._compiled_call_impl) for target in targets
         ]
 
+        # Kernels for a fixed shape are faster on MPS, and every chunk of an input
+        # longer than one chunk has the same shape.
+        self._uses_static_compile_shapes = getattr(getattr(self, "torch_device", None), "type", None) == "mps"
+        compile_options = {"dynamic": False} if self._uses_static_compile_shapes else {}
+
         try:
             for target in targets:
-                target.compile()
+                target.compile(**compile_options)
         except Exception as exc:
             self._disable_model_compilation()
             self.logger.warning(f"Regional torch.compile could not be enabled; continuing with eager inference: {exc}")
@@ -315,6 +329,29 @@ class MDXCSeparator(CommonSeparator):
             targets.append(transformer.norm)
         return targets
 
+    def _limit_static_compile_shapes(self, chunk_length):
+        """Switch to dynamic shapes when static ones would exhaust Dynamo's graph limit.
+
+        Past that limit Dynamo runs every new shape eagerly for the rest of the
+        process, so many short inputs of different lengths, or several models,
+        would silently disable compilation for whatever is separated next.
+        """
+        if not getattr(self, "_uses_static_compile_shapes", False):
+            return
+
+        shapes = self._static_compile_shapes.setdefault(self.roformer_model_type, set())
+        shape = (self.model_path, self.effective_precision, chunk_length)
+        if shape in shapes:
+            return
+        if len(shapes) < MAX_STATIC_COMPILE_SHAPES:
+            shapes.add(shape)
+            return
+
+        self._uses_static_compile_shapes = False
+        for target in self._regional_compile_targets():
+            target.compile()
+        self.logger.debug("Compiling for dynamic shapes from now on: %d static shapes are already in use.", len(shapes))
+
     def _disable_model_compilation(self):
         """Restore regional compile targets to their pre-compilation call implementations."""
         original_calls = getattr(self, "_regional_compile_original_calls", None)
@@ -326,12 +363,14 @@ class MDXCSeparator(CommonSeparator):
             ]
         for target, original_call in original_calls:
             target._compiled_call_impl = original_call
+        self._uses_static_compile_shapes = False
         self.is_torch_compiled = False
         self.effective_torch_compile = False
 
     def _run_roformer_model(self, part):
         """Run one RoFormer chunk and restore pre-compilation calls after a lazy compile failure."""
         try:
+            self._limit_static_compile_shapes(part.shape[-1])
             return self.model_run(part.unsqueeze(0))[0]
         except Exception as exc:
             if not getattr(self, "is_torch_compiled", False):
