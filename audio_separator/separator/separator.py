@@ -135,7 +135,6 @@ class Separator:
         use_soundfile=False,
         use_autocast=False,
         use_directml=False,
-        use_vulkan=False,
         chunk_duration=None,
         mdx_params={"hop_length": 1024, "segment_size": 256, "overlap": 0.25, "batch_size": 1, "enable_denoise": False},
         vr_params={"batch_size": 1, "window_size": 512, "aggression": 5, "enable_tta": False, "enable_post_process": False, "post_process_threshold": 0.2, "high_end_process": False},
@@ -147,6 +146,7 @@ class Separator:
         info_only=False,
         use_torch_compile=False,
         use_native_fp16=False,
+        use_vulkan=False,
     ):
         """Initialize the separator."""
         if use_autocast and use_native_fp16:
@@ -519,7 +519,7 @@ class Separator:
 
     def vulkan_is_available(self):
         """
-        This method checks whether torchvulkan is installed and found a Vulkan device, logging why not if it can't be used.
+        This method checks whether torchvulkan is installed and has found a Vulkan device.
         """
         if self.get_package_distribution("torchvulkan") is None:
             self.logger.warning("Vulkan was requested but torchvulkan is not installed. Install it with: pip install torchvulkan")
@@ -534,7 +534,7 @@ class Separator:
 
     def configure_vulkan(self):
         """
-        This method configures the Vulkan device (torchvulkan) for PyTorch. ONNX Runtime has no Vulkan provider, so ONNX models run on CPU.
+        This method configures the Vulkan device (torchvulkan) for PyTorch.
         """
         import torchvulkan
 

@@ -10,8 +10,6 @@ from audio_separator.separator import Separator
 
 
 def _run_setup(use_vulkan, vulkan_installed, vulkan_device=True, cuda=False):
-    """Construct a Separator without auto device-setup, then drive setup_torch_device
-    with MPS forced unavailable and a fake torchvulkan module."""
     sep = Separator(info_only=True)
     sep.use_vulkan = use_vulkan
 
