@@ -246,7 +246,7 @@ class MDXCSeparator(CommonSeparator):
         self.logger.info("Using native float16 for %s on %s.", model_family, self.torch_device.type)
 
     def _configure_model_compilation(self):
-        """Compile repeated RoFormer transformer blocks when the resolved policy allows it."""
+        """Compile repeated RoFormer modules when the resolved policy allows it."""
         self.is_torch_compiled = False
         self.effective_torch_compile = False
         if not self._should_torch_compile:
@@ -255,23 +255,23 @@ class MDXCSeparator(CommonSeparator):
         # Resolve this once before Dynamo traces the shared rotary helper.
         supports_autocast(self.torch_device)
 
-        transformer_blocks = self._regional_compile_targets()
-        if not all(callable(getattr(transformer, "compile", None)) for transformer in transformer_blocks):
+        targets = self._regional_compile_targets()
+        if not all(callable(getattr(target, "compile", None)) for target in targets):
             self.logger.warning("Skipping regional torch.compile: this PyTorch build does not provide Module.compile().")
             return
-        if not all(hasattr(transformer, "_compiled_call_impl") for transformer in transformer_blocks):
+        if not all(hasattr(target, "_compiled_call_impl") for target in targets):
             self.logger.warning(
                 "Skipping regional torch.compile: this PyTorch build cannot safely restore eager module calls."
             )
             return
 
         self._regional_compile_original_calls = [
-            (transformer, transformer._compiled_call_impl) for transformer in transformer_blocks
+            (target, target._compiled_call_impl) for target in targets
         ]
 
         try:
-            for transformer in transformer_blocks:
-                transformer.compile()
+            for target in targets:
+                target.compile()
         except Exception as exc:
             self._disable_model_compilation()
             self.logger.warning(f"Regional torch.compile could not be enabled; continuing with eager inference: {exc}")
@@ -284,20 +284,48 @@ class MDXCSeparator(CommonSeparator):
         self.logger.info("Using regional torch.compile for %s on %s.", model_family, device_type)
 
     def _regional_compile_targets(self):
-        """Return the repeated transformer blocks used by regional compilation."""
-        return [transformer for layer in self.model_run.layers for transformer in layer]
+        """Return the repeated modules used by regional compilation on the current device."""
+        transformer_blocks = [transformer for layer in self.model_run.layers for transformer in layer]
+        device_type = getattr(getattr(self, "torch_device", None), "type", None)
+        if device_type != "mps":
+            return transformer_blocks
+        return [target for transformer in transformer_blocks for target in self._mps_compile_targets(transformer)]
+
+    @staticmethod
+    def _mps_compile_targets(transformer):
+        """Return the parts of a transformer block that are worth compiling on MPS.
+
+        torch.compile lowers nn.Linear to addmm on flattened inputs. On MPS that
+        is up to three times slower than the kernel nn.Linear itself uses, and
+        native float16 is hit hardest because Inductor keeps addmm fused for half
+        dtypes. Normalization, rotary rotation and head gating do gain from
+        compilation, so only those are compiled and the Linear and attention
+        calls between them stay eager.
+
+        Linear-attention blocks do not have this split and are compiled whole.
+        """
+        layers = getattr(transformer, "layers", None)
+        if not layers or not all(hasattr(attention, "split_heads") for attention, _ in layers):
+            return [transformer]
+
+        targets = []
+        for attention, feed_forward in layers:
+            targets += [attention.norm, attention.split_heads, attention.merge_heads, feed_forward.net[0]]
+        if not isinstance(transformer.norm, torch.nn.Identity):
+            targets.append(transformer.norm)
+        return targets
 
     def _disable_model_compilation(self):
         """Restore regional compile targets to their pre-compilation call implementations."""
         original_calls = getattr(self, "_regional_compile_original_calls", None)
         if original_calls is None:
             original_calls = [
-                (transformer, None)
-                for transformer in self._regional_compile_targets()
-                if hasattr(transformer, "_compiled_call_impl")
+                (target, None)
+                for target in self._regional_compile_targets()
+                if hasattr(target, "_compiled_call_impl")
             ]
-        for transformer, original_call in original_calls:
-            transformer._compiled_call_impl = original_call
+        for target, original_call in original_calls:
+            target._compiled_call_impl = original_call
         self.is_torch_compiled = False
         self.effective_torch_compile = False
 

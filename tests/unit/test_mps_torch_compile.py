@@ -62,6 +62,132 @@ def test_native_half_regional_transformer_is_captured_as_one_dynamo_graph(transf
     assert not hasattr(rotary, rotary_module._HALF_ROTATION_TABLES_ATTR)
 
 
+def _tiny_transformer(transformer_class, *, half=False, **kwargs):
+    rotary = RotaryEmbedding(dim=4)
+    transformer = transformer_class(dim=16, depth=2, dim_head=4, heads=2, rotary_embed=rotary, flash_attn=True, **kwargs).eval()
+    if half:
+        float32_frequencies = rotary.freqs.detach().clone()
+        transformer.half()
+        rotary.freqs.data = float32_frequencies
+    return transformer
+
+
+def _separator_for(transformers, device_type):
+    separator = _separator()
+    separator.torch_device = torch.device(device_type)
+    separator.model_run = torch.nn.Module()
+    separator.model_run.layers = torch.nn.ModuleList([torch.nn.ModuleList(transformers)])
+    return separator
+
+
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs"])
+def test_mps_compiles_only_the_work_between_linear_and_attention_calls(transformer_class):
+    transformer = _tiny_transformer(transformer_class, norm_output=True)
+
+    targets = _separator_for([transformer], "mps")._regional_compile_targets()
+
+    expected = [transformer.norm]
+    for attention, feed_forward in transformer.layers:
+        expected += [attention.norm, attention.split_heads, attention.merge_heads, feed_forward.net[0]]
+    assert {id(target) for target in targets} == {id(module) for module in expected}
+    assert len(targets) == len(expected)
+    # torch.compile rewrites Linear as addmm, which is several times slower than nn.Linear on MPS.
+    compiled_modules = [module for target in targets for module in target.modules()]
+    assert not any(isinstance(module, torch.nn.Linear) for module in compiled_modules)
+
+
+def test_mps_does_not_compile_an_identity_output_norm():
+    transformer = _tiny_transformer(MelBandTransformer, norm_output=False)
+
+    targets = _separator_for([transformer], "mps")._regional_compile_targets()
+
+    assert len(targets) == 8
+    assert not any(isinstance(target, torch.nn.Identity) for target in targets)
+
+
+@pytest.mark.parametrize("device_type", ["cuda", "cpu"])
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs"])
+def test_other_devices_compile_whole_transformer_blocks(transformer_class, device_type):
+    transformer = _tiny_transformer(transformer_class)
+
+    assert _separator_for([transformer], device_type)._regional_compile_targets() == [transformer]
+
+
+def test_mps_compiles_linear_attention_blocks_whole():
+    linear_block = BSTransformer(dim=16, depth=1, dim_head=4, heads=2, flash_attn=True, linear_attn=True)
+    attention_block = _tiny_transformer(BSTransformer, norm_output=False)
+
+    targets = _separator_for([linear_block, attention_block], "mps")._regional_compile_targets()
+
+    assert targets[0] is linear_block
+    assert len(targets) == 1 + 8
+
+
+@pytest.mark.parametrize("half", [False, True], ids=["fp32", "native-fp16"])
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs"])
+def test_mps_compile_targets_are_each_captured_as_one_dynamo_graph(transformer_class, half):
+    if version.parse(torch.__version__.split("+")[0]) < version.parse("2.6"):
+        pytest.skip("Regional compilation requires PyTorch 2.6 or newer")
+
+    transformer = _tiny_transformer(transformer_class, half=half)
+    attention, feed_forward = transformer.layers[0]
+    dtype = torch.float16 if half else torch.float32
+    x, qkv = torch.randn(2, 8, 16, dtype=dtype), torch.randn(2, 8, 24, dtype=dtype)
+    out, gates = torch.randn(2, 2, 8, 4, dtype=dtype), torch.randn(2, 8, 2, dtype=dtype)
+
+    for module, inputs in (
+        (attention.norm, (x,)),
+        (attention.split_heads, (qkv, attention.rotary_embed)),
+        (attention.merge_heads, (out, gates)),
+        (feed_forward.net[0], (x,)),
+    ):
+        explanation = torch._dynamo.explain(module)(*inputs)
+        assert explanation.graph_count == 1
+        assert explanation.graph_break_count == 0
+
+
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs"])
+def test_head_modules_do_not_change_checkpoint_keys(transformer_class):
+    attention = _tiny_transformer(transformer_class).layers[0][0]
+
+    assert set(attention.state_dict()) == {
+        "rotary_embed.freqs",
+        "norm.gamma",
+        "to_qkv.weight",
+        "to_gates.weight",
+        "to_gates.bias",
+        "to_out.0.weight",
+    }
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is not available")
+@pytest.mark.parametrize("precision", ["fp32", "autocast", "native-fp16"])
+@pytest.mark.parametrize("transformer_class", [MelBandTransformer, BSTransformer], ids=["mel-band", "bs"])
+def test_mps_compiled_output_matches_eager_for_both_axes(transformer_class, precision):
+    torch.manual_seed(0)
+    half = precision == "native-fp16"
+    # RoFormer runs time and frequency blocks with different shapes and shares the compiled code between them.
+    transformers = [_tiny_transformer(transformer_class, half=half).to("mps") for _ in range(2)]
+    dtype = torch.float16 if half else torch.float32
+    inputs = [torch.randn(shape, device="mps", dtype=dtype) for shape in ((3, 24, 16), (24, 3, 16))]
+    separator = _separator_for(transformers, "mps")
+
+    def run():
+        with torch.no_grad(), torch.autocast("mps", enabled=precision == "autocast"):
+            return [transformer(x) for transformer, x in zip(transformers, inputs, strict=True)]
+
+    eager = run()
+    separator._configure_model_compilation()
+    compiled = run()
+
+    assert separator.effective_torch_compile is True
+    separator.logger.warning.assert_not_called()
+    for actual, expected in zip(compiled, eager, strict=True):
+        assert actual.dtype == expected.dtype
+        tolerance = {"fp32": 1e-5}.get(precision, 1e-2)
+        torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
+
+
 def test_regional_compile_wraps_repeated_transformers():
     separator = _separator()
 

@@ -77,6 +77,36 @@ class FeedForward(Module):
         return self.net(x)
 
 
+class SplitHeads(Module):
+    """Split projected queries, keys and values into heads and rotate queries and keys.
+
+    This has no parameters; it is a module so that it can be compiled on its
+    own. The rotary embedding is passed in because registering it here as well
+    would duplicate its checkpoint entry.
+    """
+
+    def __init__(self, heads):
+        super().__init__()
+        self.heads = heads
+
+    def forward(self, qkv, rotary_embed=None):
+        q, k, v = rearrange(qkv, "b n (qkv h d) -> qkv b h n d", qkv=3, h=self.heads)
+
+        if exists(rotary_embed):
+            q = _rotate_queries_or_keys(rotary_embed, q)
+            k = _rotate_queries_or_keys(rotary_embed, k)
+
+        return q, k, v
+
+
+class MergeHeads(Module):
+    """Gate each attention head and merge the heads. See SplitHeads for why this is a module."""
+
+    def forward(self, out, gates):
+        out = out * rearrange(gates, "b n h -> b h n 1").sigmoid()
+        return rearrange(out, "b h n d -> b n (h d)")
+
+
 class Attention(Module):
     def __init__(self, dim, heads=8, dim_head=64, dropout=0.0, rotary_embed=None, flash=True):
         super().__init__()
@@ -87,6 +117,8 @@ class Attention(Module):
         self.rotary_embed = rotary_embed
 
         self.attend = Attend(flash=flash, dropout=dropout)
+        self.split_heads = SplitHeads(heads)
+        self.merge_heads = MergeHeads()
 
         self.norm = RMSNorm(dim)
         self.to_qkv = nn.Linear(dim, dim_inner * 3, bias=False)
@@ -98,18 +130,11 @@ class Attention(Module):
     def forward(self, x):
         x = self.norm(x)
 
-        q, k, v = rearrange(self.to_qkv(x), "b n (qkv h d) -> qkv b h n d", qkv=3, h=self.heads)
-
-        if exists(self.rotary_embed):
-            q = _rotate_queries_or_keys(self.rotary_embed, q)
-            k = _rotate_queries_or_keys(self.rotary_embed, k)
+        q, k, v = self.split_heads(self.to_qkv(x), self.rotary_embed)
 
         out = self.attend(q, k, v)
 
-        gates = self.to_gates(x)
-        out = out * rearrange(gates, "b n h -> b h n 1").sigmoid()
-
-        out = rearrange(out, "b h n d -> b n (h d)")
+        out = self.merge_heads(out, self.to_gates(x))
         return self.to_out(out)
 
 
