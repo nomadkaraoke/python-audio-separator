@@ -22,6 +22,7 @@ def test_execution_options_are_appended_to_constructor_signature():
         "use_soundfile",
         "use_autocast",
         "use_directml",
+        "use_vulkan",
         "chunk_duration",
         "mdx_params",
         "vr_params",

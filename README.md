@@ -28,6 +28,7 @@ The simplest (and probably most used) use case for this package is to separate a
     - [ Apple Silicon, macOS Sonoma+ with M1 or newer (CoreML and MPS acceleration)](#-apple-silicon-macos-sonoma-with-m1-or-newer-coreml-and-mps-acceleration)
     - [🐢 No hardware acceleration, CPU only](#-no-hardware-acceleration-cpu-only)
     - [🪟 Windows AMD / Intel GPU with DirectML (experimental)](#-windows-amd--intel-gpu-with-directml-experimental)
+    - [🌋 Any GPU with a Vulkan driver (experimental)](#-any-gpu-with-a-vulkan-driver-experimental)
     - [Inference precision and compilation](#inference-precision-and-compilation)
     - [🎥 FFmpeg dependency](#-ffmpeg-dependency)
   - [GPU / CUDA specific installation steps with Pip](#gpu--cuda-specific-installation-steps-with-pip)
@@ -197,6 +198,25 @@ These statuses are enforced by the `windows-directml` CI job, which runs real
 separations on an NVIDIA T4 in WDDM mode. If `AUDIO_SEPARATOR_FORCE_DML_MDXC=1`
 works on your GPU, please [open an issue](https://github.com/nomadkaraoke/python-audio-separator/issues)
 with your `--env_info` output — torch-directml behaves differently across vendors.
+
+### 🌋 Any GPU with a Vulkan driver (experimental)
+
+[torchvulkan](https://github.com/zainsharief/torchvulkan) runs PyTorch on any GPU with a Vulkan driver, on Windows, Linux and macOS: for example AMD GPUs without ROCm support, or Intel GPUs. It is opt-in and will never affect CUDA, Apple Silicon, or CPU users.
+
+Install torchvulkan alongside audio-separator (Python 3.11 or newer; torchvulkan supports the latest PyTorch release and pulls in a matching `torch`):
+```sh
+pip install "audio-separator[cpu]" torchvulkan
+```
+
+Then enable it explicitly with the `--use_vulkan` flag:
+```sh
+audio-separator path/to/audio.wav --use_vulkan
+```
+
+💬 If Vulkan is configured correctly you should see this log message:
+ `Vulkan is available via torchvulkan (<GPU name>), setting Torch device to Vulkan`
+
+PyTorch models (MDXC / RoFormer, VR and Demucs) run on the GPU in float32. ONNX Runtime has no Vulkan provider, so MDX `.onnx` models run on the CPU. The first separation with a new model is slower while torchvulkan tunes its kernels for the model's shapes; the tuning is cached, so later runs skip it.
 
 ### Inference precision and compilation
 
@@ -527,7 +547,7 @@ Presets are defined in `audio_separator/ensemble_presets.json` — contributions
 ```sh
 usage: audio-separator [-h] [-v] [-d] [-e] [-l] [--log_level LOG_LEVEL] [--list_filter LIST_FILTER] [--list_limit LIST_LIMIT] [--list_format {pretty,json}] [-m MODEL_FILENAME] [--output_format OUTPUT_FORMAT]
                        [--output_bitrate OUTPUT_BITRATE] [--output_dir OUTPUT_DIR] [--model_file_dir MODEL_FILE_DIR] [--download_model_only] [--invert_spect] [--normalization NORMALIZATION]
-                       [--amplification AMPLIFICATION] [--single_stem SINGLE_STEM] [--sample_rate SAMPLE_RATE] [--use_soundfile] [--use_autocast | --use_native_fp16] [--use_torch_compile] [--use_directml] [--custom_output_names CUSTOM_OUTPUT_NAMES]
+                       [--amplification AMPLIFICATION] [--single_stem SINGLE_STEM] [--sample_rate SAMPLE_RATE] [--use_soundfile] [--use_autocast | --use_native_fp16] [--use_torch_compile] [--use_directml] [--use_vulkan] [--custom_output_names CUSTOM_OUTPUT_NAMES]
                        [--mdx_segment_size MDX_SEGMENT_SIZE] [--mdx_overlap MDX_OVERLAP] [--mdx_batch_size MDX_BATCH_SIZE] [--mdx_hop_length MDX_HOP_LENGTH] [--mdx_enable_denoise] [--vr_batch_size VR_BATCH_SIZE]
                        [--vr_window_size VR_WINDOW_SIZE] [--vr_aggression VR_AGGRESSION] [--vr_enable_tta] [--vr_high_end_process] [--vr_enable_post_process]
                        [--vr_post_process_threshold VR_POST_PROCESS_THRESHOLD] [--demucs_segment_size DEMUCS_SEGMENT_SIZE] [--demucs_shifts DEMUCS_SHIFTS] [--demucs_overlap DEMUCS_OVERLAP]
@@ -572,6 +592,7 @@ Common Separation Parameters:
   --use_native_fp16                                      Use native float16 for verified model/device combinations (default: False). Mutually exclusive with --use_autocast. Example: --use_native_fp16
   --use_torch_compile                                    Compile verified repeated model blocks when supported (default: False). Best for long inputs or repeated same-shape runs; a fresh compiler cache can make the first run slower. Example: --use_torch_compile
   --use_directml                                         Use DirectML for hardware-accelerated inference on Windows AMD/Intel GPUs (experimental; requires the 'dml' extra). Example: --use_directml
+  --use_vulkan                                           Use Vulkan for hardware-accelerated PyTorch inference on any GPU with a Vulkan driver, e.g. AMD or Intel GPUs on Windows or Linux (requires the torchvulkan package). Example: --use_vulkan
   --custom_output_names CUSTOM_OUTPUT_NAMES              Custom names for all output files in JSON format (default: None). Example: --custom_output_names='{"Vocals": "vocals_output", "Drums": "drums_output"}'
 
 MDX Architecture Parameters:
@@ -780,6 +801,7 @@ instrumental = stems["Instrumental"]
 - **`use_native_fp16`:** (Optional) Convert a verified model to native float16 inference. Currently supported for MelBand RoFormer and BS-RoFormer on MPS and CUDA. Mutually exclusive with `use_autocast=True`; unsupported combinations warn and continue in float32. `Default: False`
 - **`use_torch_compile`:** (Optional) Compile verified repeated model blocks. This can be combined with float32 or autocast for MelBand RoFormer and BS-RoFormer on CPU, MPS, and CUDA, and with native float16 on MPS and CUDA. A fresh compiler cache can make the first run slower; unsupported combinations warn and continue in eager mode. `Default: False`
 - **`use_directml`:** (Optional) Flag to use DirectML for hardware-accelerated inference on Windows AMD/Intel GPUs (experimental; requires the `dml` extra and only takes effect when CUDA and Apple Silicon MPS are unavailable). `Default: False`
+- **`use_vulkan`:** (Optional) Flag to run PyTorch inference on a GPU with a Vulkan driver through torchvulkan (experimental; requires the `torchvulkan` package). When torchvulkan finds a Vulkan device it is used even if CUDA or MPS is available; ONNX models run on the CPU. `Default: False`
 - **`mdx_params`:** (Optional) MDX Architecture Specific Attributes & Defaults. `Default: {"hop_length": 1024, "segment_size": 256, "overlap": 0.25, "batch_size": 1, "enable_denoise": False}`
 - **`vr_params`:** (Optional) VR Architecture Specific Attributes & Defaults. `Default: {"batch_size": 1, "window_size": 512, "aggression": 5, "enable_tta": False, "enable_post_process": False, "post_process_threshold": 0.2, "high_end_process": False}`
 - **`demucs_params`:** (Optional) Demucs Architecture Specific Attributes & Defaults. `Default: {"segment_size": "Default", "shifts": 2, "overlap": 0.25, "segments_enabled": True}` _(Note: `segment_size` "Default" uses the model's internal default, typically 40 for older Demucs models and 10 for Demucs v4/htdemucs)_

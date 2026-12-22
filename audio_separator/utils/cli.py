@@ -73,6 +73,7 @@ def main():
         "the first run slower. Example: --use_torch_compile"
     )
     use_directml_help = "Use DirectML for hardware-accelerated inference on Windows AMD/Intel GPUs (experimental; requires the 'dml' extra). Example: --use_directml"
+    use_vulkan_help = "Use Vulkan for hardware-accelerated PyTorch inference on any GPU with a Vulkan driver, e.g. AMD or Intel GPUs on Windows or Linux (requires the torchvulkan package). Example: --use_vulkan"
     chunk_duration_help = "Split audio into chunks of this duration in seconds (default: %(default)s = no chunking). Useful for processing very long audio files on systems with limited memory. Recommended: 600 (10 minutes) for files >1 hour. Chunks are concatenated without overlap/crossfade. Example: --chunk_duration=600"
     ensemble_algorithm_help = "Algorithm to use for ensembling multiple models (default: avg_wave). Choices: avg_wave, median_wave, min_wave, max_wave, avg_fft, median_fft, min_fft, max_fft, uvr_max_spec, uvr_min_spec, ensemble_wav. Example: --ensemble_algorithm=uvr_max_spec"
     ensemble_weights_help = "Weights for ensembling multiple models (default: equal). Number of weights must match number of models. Example: --ensemble_weights 1.0 0.5"
@@ -92,6 +93,7 @@ def main():
     precision_params.add_argument("--use_native_fp16", action="store_true", help=use_native_fp16_help)
     common_params.add_argument("--use_torch_compile", action="store_true", help=use_torch_compile_help)
     common_params.add_argument("--use_directml", action="store_true", help=use_directml_help)
+    common_params.add_argument("--use_vulkan", action="store_true", help=use_vulkan_help)
     common_params.add_argument("--chunk_duration", type=float, default=None, help=chunk_duration_help)
     common_params.add_argument(
         "--ensemble_algorithm",
@@ -270,6 +272,7 @@ def main():
         use_native_fp16=args.use_native_fp16,
         use_torch_compile=args.use_torch_compile,
         use_directml=args.use_directml,
+        use_vulkan=args.use_vulkan,
         chunk_duration=args.chunk_duration,
         ensemble_algorithm=args.ensemble_algorithm,
         ensemble_weights=args.ensemble_weights,
