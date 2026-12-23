@@ -1567,8 +1567,9 @@ class Separator:
                         model_stem_names = []
                         for stem_path in model_stems:
                             filename = os.path.basename(stem_path)
-                            match = re.search(r'_\(([^)]+)\)', filename)
-                            stem_name = match.group(1) if match else "Unknown"
+                            # The last marker is the stem: the input name can hold "_(...)" too
+                            matches = re.findall(r'_\(([^()]+)\)', filename)
+                            stem_name = matches[-1] if matches else "Unknown"
                             model_stem_names.append(stem_name)
 
                         # Normalize stem names with context about how many stems this model produced
