@@ -146,6 +146,7 @@ class Separator:
         info_only=False,
         use_torch_compile=False,
         use_native_fp16=False,
+        use_vulkan=False,
     ):
         """Initialize the separator."""
         if use_autocast and use_native_fp16:
@@ -235,6 +236,7 @@ class Separator:
         self.use_native_fp16 = use_native_fp16
         self.use_torch_compile = use_torch_compile
         self.use_directml = use_directml
+        self.use_vulkan = use_vulkan
 
         self.chunk_duration = chunk_duration
         if chunk_duration is not None:
@@ -445,7 +447,10 @@ class Separator:
 
         self.torch_device_cpu = torch.device("cpu")
 
-        if torch.cuda.is_available():
+        if self.use_vulkan and self.vulkan_is_available():
+            self.configure_vulkan()
+            hardware_acceleration_enabled = True
+        elif torch.cuda.is_available():
             self.configure_cuda(ort_providers)
             hardware_acceleration_enabled = True
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available() and system_info.processor == "arm":
@@ -511,6 +516,37 @@ class Separator:
             self.onnx_execution_provider = ["DmlExecutionProvider"]
         else:
             self.logger.warning("DmlExecutionProvider not available in ONNXruntime, so acceleration will NOT be enabled")
+
+    def vulkan_is_available(self):
+        """
+        This method checks whether torchvulkan is installed and has found a Vulkan device.
+        """
+        if self.get_package_distribution("torchvulkan") is None:
+            self.logger.warning("Vulkan was requested but torchvulkan is not installed. Install it with: pip install torchvulkan")
+            return False
+
+        try:
+            import torchvulkan
+
+            available = torchvulkan.is_available()
+        except Exception as e:
+            self.logger.warning(f"Vulkan was requested but torchvulkan failed to load: {e}")
+            return False
+
+        if not available:
+            self.logger.warning("Vulkan was requested but torchvulkan found no Vulkan device")
+            return False
+        return True
+
+    def configure_vulkan(self):
+        """
+        This method configures the Vulkan device (torchvulkan) for PyTorch.
+        """
+        import torchvulkan
+
+        self.logger.info(f"Vulkan is available via torchvulkan ({torchvulkan.get_device_name()}), setting Torch device to Vulkan")
+        self.torch_device = torch.device("vulkan")
+        self.onnx_execution_provider = ["CPUExecutionProvider"]
 
     def get_package_distribution(self, package_name):
         """
