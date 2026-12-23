@@ -1421,7 +1421,7 @@ class Separator:
                 output_path = os.path.join(self.output_dir, f"{output_filename}.{self.output_format.lower()}")
 
                 self.logger.info(f"Merging {len(chunk_paths_for_stem)} chunks for stem: {stem_name}")
-                chunker.merge_chunks(chunk_paths_for_stem, output_path)
+                chunker.merge_chunks(chunk_paths_for_stem, output_path, bitrate=self.output_bitrate)
                 output_files.append(output_path)
 
             self.logger.info(f"Chunked processing completed. Output files: {output_files}")

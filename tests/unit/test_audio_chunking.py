@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 from pydub import AudioSegment
 from pydub.generators import Sine
+from pydub.utils import mediainfo
 
 from audio_separator.separator.audio_chunking import AudioChunker
 from audio_separator.separator.exceptions import AudioExportError
@@ -321,3 +322,30 @@ class TestAudioChunkerEdgeCases:
             import shutil
             if os.path.exists(temp_dir):
                 shutil.rmtree(temp_dir)
+
+
+class TestAudioChunkerFormats:
+    """Chunk and merge formats, with real pydub and ffmpeg."""
+
+    def setup_method(self):
+        self.chunker = AudioChunker(1.0, logging.getLogger(__name__))
+        self.tone = Sine(440).to_audio_segment(duration=2000)
+
+    @pytest.mark.parametrize("extension", ["mp3", "ogg"])
+    def test_split_writes_16_bit_wav_chunks_for_lossy_input(self, tmp_path, extension):
+        self.tone.export(tmp_path / f"input.{extension}", format=extension).close()
+        chunks = self.chunker.split_audio(str(tmp_path / f"input.{extension}"), str(tmp_path / "chunks"))
+        assert [os.path.basename(chunk) for chunk in chunks] == ["chunk_0000.wav", "chunk_0001.wav"]
+        assert mediainfo(chunks[0])["codec_name"] == "pcm_s16le"
+
+    @pytest.mark.parametrize("kwargs, expected", [({}, 320000), ({"bitrate": "192k"}, 192000)])
+    def test_merge_mp3_bit_rate(self, tmp_path, kwargs, expected):
+        self.tone.export(tmp_path / "chunk.wav", format="wav").close()
+        output = self.chunker.merge_chunks([str(tmp_path / "chunk.wav")], str(tmp_path / "output.mp3"), **kwargs)
+        assert int(mediainfo(output)["bit_rate"]) == pytest.approx(expected, rel=0.05)
+
+    @pytest.mark.parametrize("extension", ["m4a", "mka"])
+    def test_merge_to_container_with_other_ffmpeg_name(self, tmp_path, extension):
+        self.tone.export(tmp_path / "chunk.wav", format="wav").close()
+        output = self.chunker.merge_chunks([str(tmp_path / "chunk.wav")], str(tmp_path / f"output.{extension}"))
+        assert len(AudioSegment.from_file(output)) == pytest.approx(2000, abs=100)

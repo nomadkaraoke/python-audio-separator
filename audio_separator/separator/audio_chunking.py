@@ -2,7 +2,7 @@
 
 import os
 import logging
-from typing import List
+from typing import List, Optional
 from pydub import AudioSegment
 
 from audio_separator.separator.audio_io import atomic_output_path
@@ -66,10 +66,11 @@ class AudioChunker:
         num_chunks = (total_duration_ms + self.chunk_duration_ms - 1) // self.chunk_duration_ms
         self.logger.info(f"Splitting {total_duration_ms / 1000:.1f}s audio into {num_chunks} chunks of {self.chunk_duration_ms / 1000:.1f}s each")
 
-        # Get file extension from input
-        _, ext = os.path.splitext(input_path)
-        if not ext:
-            ext = ".wav"  # Default to WAV if no extension
+        ext = os.path.splitext(input_path)[1].lower() or ".wav"  # Default to WAV if no extension
+        if ext not in (".wav", ".flac", ".aif", ".aiff"):
+            audio = audio.set_sample_width(2)  # 16-bit output for lossy input
+        if ext != ".flac":
+            ext = ".wav"  # WAV chunks add no lossy encode
 
         # Split into chunks
         for i in range(num_chunks):
@@ -86,13 +87,14 @@ class AudioChunker:
 
         return chunk_paths
 
-    def merge_chunks(self, chunk_paths: List[str], output_path: str) -> str:
+    def merge_chunks(self, chunk_paths: List[str], output_path: str, bitrate: Optional[str] = None) -> str:
         """
         Merge processed chunks with simple concatenation.
 
         Args:
             chunk_paths: List of paths to chunk files to merge
             output_path: Path where the merged output will be saved
+            bitrate: Bit rate for lossy output formats, e.g. "192k". MP3 defaults to 320k.
 
         Returns:
             Path to the merged output file
@@ -124,10 +126,14 @@ class AudioChunker:
         # Get output format from file extension
         _, ext = os.path.splitext(output_path)
         output_format = ext.lstrip('.') if ext else 'wav'
+        # ffmpeg names these containers differently from their extensions
+        output_format = {"m4a": "mp4", "mka": "matroska"}.get(output_format, output_format)
+        if bitrate is None and output_format == "mp3":
+            bitrate = "320k"
 
         self.logger.info(f"Exporting merged audio ({len(combined) / 1000:.1f}s) to {output_path}")
         with atomic_output_path(output_path, "pydub") as temp_path:
-            export_handle = combined.export(temp_path, format=output_format)
+            export_handle = combined.export(temp_path, format=output_format, bitrate=bitrate)
             close_export = getattr(export_handle, "close", None)
             if callable(close_export):
                 close_export()
