@@ -77,6 +77,18 @@ def _release_dml_memory_if_needed(device):
         pass
 
 
+def _roformer_chunk_window(chunk_size, device=None):
+    """Cross-fade weights for overlapping Roformer chunks.
+
+    A Hann window fades to zero, so a chunk has no weight where it starts or ends.
+    Hamming stops at 0.08, which left an audible click at chunk joins. The small
+    floor keeps the first and last samples of the track, covered by one chunk
+    only, recoverable when the sum is divided by the total weight.
+    """
+    window = signal.windows.hann(chunk_size, sym=False) + 1e-5
+    return torch.tensor(window, dtype=torch.float32, device=device)
+
+
 class MDXCSeparator(CommonSeparator):
     """
     MDXCSeparator is responsible for separating audio sources using MDXC models.
@@ -562,7 +574,7 @@ class MDXCSeparator(CommonSeparator):
                 )
 
             # Keep overlap-add buffers next to the model on unified-memory MPS devices.
-            window = torch.tensor(signal.windows.hamming(chunk_size), dtype=torch.float32, device=accumulation_device)
+            window = _roformer_chunk_window(chunk_size, accumulation_device)
 
             with torch.no_grad():
                 result = torch.zeros(req_shape, dtype=torch.float32, device=accumulation_device)
