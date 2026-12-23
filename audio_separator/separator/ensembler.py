@@ -123,10 +123,15 @@ class Ensembler:
 
         return wave
 
+    def _pad_to_hop(self, waveforms):
+        """Zero-pad the ends to a multiple of the STFT hop (1024), so that the inverse STFT covers every sample."""
+        padding = -waveforms[0].shape[-1] % 1024
+        return [np.pad(w, ((0, 0), (0, padding))) for w in waveforms]
+
     def _ensemble_fft(self, waveforms, weights):
         num_channels = waveforms[0].shape[0]
         final_length = waveforms[0].shape[-1]
-        specs = [self._stft(w) for w in waveforms]
+        specs = [self._stft(w) for w in self._pad_to_hop(waveforms)]
         specs = np.array(specs)
 
         if self.algorithm == "avg_fft":
@@ -151,6 +156,7 @@ class Ensembler:
         return self._istft(ense_spec, length=final_length, original_channels=num_channels)
 
     def _ensemble_uvr(self, waveforms, uvr_algorithm):
-        specs = [spec_utils.wave_to_spectrogram_no_mp(w) for w in waveforms]
+        length = waveforms[0].shape[-1]
+        specs = [spec_utils.wave_to_spectrogram_no_mp(w) for w in self._pad_to_hop(waveforms)]
         ense_spec = spec_utils.ensembling(uvr_algorithm, specs)
-        return spec_utils.spectrogram_to_wave_no_mp(ense_spec)
+        return spec_utils.spectrogram_to_wave_no_mp(ense_spec)[..., :length]

@@ -164,3 +164,14 @@ def test_ensembler_weight_mismatch_fallback(logger):
     ensembler = Ensembler(logger, algorithm="avg_wave", weights=[1.0, 2.0, 3.0])
     result = ensembler.ensemble([wav1, wav2])
     assert np.allclose(result, 0.5)  # equal weights -> simple average
+
+
+@pytest.mark.parametrize("algorithm", ["min_fft", "max_fft", "median_fft", "uvr_max_spec", "uvr_min_spec"])
+def test_ensembler_stft_keeps_length_and_level(logger, algorithm):
+    length = 1024 * 20 + 1016  # no multiple of the STFT hop
+    rng = np.random.default_rng(0)
+    tone = 0.4 * np.sin(2 * np.pi * 440 * np.arange(length) / 44100)
+    waveforms = [np.tile(tone + 0.03 * rng.standard_normal(length), (2, 1)).astype(np.float32) for _ in range(3)]
+    result = Ensembler(logger, algorithm=algorithm).ensemble(waveforms)
+    assert result.shape == (2, length)
+    assert np.abs(result).max() < 2 * np.abs(waveforms).max()
