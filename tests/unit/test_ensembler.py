@@ -175,3 +175,11 @@ def test_ensembler_stft_keeps_length_and_level(logger, algorithm):
     result = Ensembler(logger, algorithm=algorithm).ensemble(waveforms)
     assert result.shape == (2, length)
     assert np.abs(result).max() < 2 * np.abs(waveforms).max()
+
+
+@pytest.mark.parametrize("algorithm", ["avg_fft", "min_fft", "max_fft", "median_fft", "uvr_max_spec", "uvr_min_spec"])
+def test_ensembler_stft_returns_identical_inputs(logger, algorithm):
+    length = 1024 * 20 + 1016  # no multiple of the STFT hop
+    waveform = np.random.default_rng(0).uniform(-0.5, 0.5, (2, length)).astype(np.float32)
+    result = Ensembler(logger, algorithm=algorithm).ensemble([waveform] * 3)
+    np.testing.assert_allclose(result, waveform, atol=1e-4)
