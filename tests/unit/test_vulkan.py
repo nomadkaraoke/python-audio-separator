@@ -9,12 +9,18 @@ import torch
 from audio_separator.separator import Separator
 
 
-def _run_setup(use_vulkan, vulkan_installed, vulkan_device=True, cuda=False):
+def _run_setup(use_vulkan, vulkan_installed, vulkan_device=True, cuda=False, vulkan_error=None):
     sep = Separator(info_only=True)
     sep.use_vulkan = use_vulkan
 
     fake_torchvulkan = types.ModuleType("torchvulkan")
-    fake_torchvulkan.is_available = lambda: vulkan_device
+
+    def is_available():
+        if vulkan_error is not None:
+            raise vulkan_error
+        return vulkan_device
+
+    fake_torchvulkan.is_available = is_available
     fake_torchvulkan.get_device_name = lambda: "Test GPU"
 
     def fake_dist(name):
@@ -59,3 +65,10 @@ def test_vulkan_falls_back_to_cpu_without_a_device(caplog):
         sep = _run_setup(use_vulkan=True, vulkan_installed=True, vulkan_device=False)
     assert sep.torch_device == torch.device("cpu")
     assert any("found no Vulkan device" in r.message for r in caplog.records)
+
+
+def test_vulkan_falls_back_to_cpu_when_torchvulkan_fails_to_load(caplog):
+    with caplog.at_level(logging.WARNING):
+        sep = _run_setup(use_vulkan=True, vulkan_installed=True, vulkan_error=ImportError("undefined symbol"))
+    assert sep.torch_device == torch.device("cpu")
+    assert any("torchvulkan failed to load" in r.message for r in caplog.records)

@@ -525,9 +525,15 @@ class Separator:
             self.logger.warning("Vulkan was requested but torchvulkan is not installed. Install it with: pip install torchvulkan")
             return False
 
-        import torchvulkan
+        try:
+            import torchvulkan
 
-        if not torchvulkan.is_available():
+            available = torchvulkan.is_available()
+        except Exception as e:
+            self.logger.warning(f"Vulkan was requested but torchvulkan failed to load: {e}")
+            return False
+
+        if not available:
             self.logger.warning("Vulkan was requested but torchvulkan found no Vulkan device")
             return False
         return True
