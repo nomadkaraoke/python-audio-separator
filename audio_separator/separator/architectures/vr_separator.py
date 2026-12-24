@@ -176,7 +176,7 @@ class VRSeparator(CommonSeparator):
                     self.wav_subtype = "PCM_24"
                     self.input_bit_depth = 24
                     self.logger.info("Detected 24-bit input audio")
-                elif "32" in self.input_audio_subtype:
+                elif "32" in self.input_audio_subtype or self.input_audio_subtype in ("FLOAT", "DOUBLE"):
                     self.wav_subtype = "PCM_32"
                     self.input_bit_depth = 32
                     self.logger.info("Detected 32-bit input audio")
