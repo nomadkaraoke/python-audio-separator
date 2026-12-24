@@ -3,6 +3,7 @@ Unit tests for stem name assignment logic in CommonSeparator and
 stem normalization in _separate_ensemble.
 """
 
+import os
 import pytest
 import logging
 from unittest.mock import patch, MagicMock, PropertyMock
@@ -227,3 +228,27 @@ class TestEnsembleCustomOutputNames:
                     f"_separate_file was called with custom_output_names={call_args[0][1]!r} "
                     f"but should be None for intermediate ensemble files"
                 )
+
+    def test_stem_type_is_read_after_markers_in_the_input_name(self, tmp_path):
+        """An input name that already holds "_(Vocals)" must not merge the two stems."""
+        from audio_separator.separator.separator import Separator
+
+        sep = Separator(log_level=logging.WARNING, model_file_dir=str(tmp_path), output_dir=str(tmp_path), output_format="flac")
+        sep.model_filenames = sep.model_filename = ["model_a.ckpt", "model_b.ckpt"]
+        sep.model_instance = MagicMock()
+        base = "song_(Vocals)_x"
+
+        with (
+            patch.object(sep, "_separate_file") as mock_separate,
+            patch.object(sep, "load_model"),
+            patch("audio_separator.separator.separator.Ensembler"),
+            patch("audio_separator.separator.separator.librosa") as mock_librosa,
+        ):
+            mock_separate.side_effect = [[f"{base}_(Vocals)_{m}.flac", f"{base}_(Instrumental)_{m}.flac"] for m in ("model_a", "model_b")]
+            mock_librosa.load.return_value = (MagicMock(ndim=2, shape=(2, 44100)), 44100)
+
+            outputs = sep._separate_ensemble(str(tmp_path / f"{base}.flac"))
+
+        assert [os.path.basename(o) for o in outputs] == [
+            f"{base}_({stem})_custom_ensemble_model_a_model_b.flac" for stem in ("Vocals", "Instrumental")
+        ]
