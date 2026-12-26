@@ -86,6 +86,8 @@ class VRSeparator(CommonSeparator):
         self.high_end_process = arch_config.get("high_end_process", False)
         self.input_high_end_h = None
         self.input_high_end = None
+        self.model_wave_length = None
+        self.output_wave_length = None
 
         # Adjust the intensity of primary stem extraction:
         # - Ranges from -100 - 100.
@@ -155,10 +157,11 @@ class VRSeparator(CommonSeparator):
         self.secondary_source = None
 
         mix = None
+        self.output_wave_length = None
         if return_numpy:
             self.clear_file_specific_paths()
             mix = self.prepare_mix(audio_file_path)
-            input_frames = mix.shape[-1]
+            self.output_wave_length = mix.shape[-1]
             mix = self._pad_short_mix(mix)
         else:
             self.audio_file_path = audio_file_path
@@ -168,6 +171,7 @@ class VRSeparator(CommonSeparator):
             try:
                 import soundfile as sf
                 info = sf.info(audio_file_path)
+                self.output_wave_length = math.ceil(info.frames * self.sample_rate / info.samplerate)
                 self.input_audio_subtype = info.subtype
                 self.logger.info(f"Input audio subtype: {self.input_audio_subtype}")
 
@@ -236,15 +240,12 @@ class VRSeparator(CommonSeparator):
             self.logger.warning(f"The output_single_stem setting '{self.output_single_stem}' does not match any of the output files: '{self.primary_stem_name}' and '{self.secondary_stem_name}'. For this model '{self.model_name}', the output_single_stem setting will be ignored and all output files will be saved.")
 
         if return_numpy:
-            # Arrays are returned at self.sample_rate; file output keeps its fixed 44100 Hz resampling below.
             stems = {}
             for stem_name, spec in ((self.primary_stem_name, y_spec), (self.secondary_stem_name, v_spec)):
                 if self.output_single_stem and self.output_single_stem.lower() != stem_name.lower():
                     continue
-                source = self.spec_to_wav(spec)
-                if self.model_samplerate != self.sample_rate:
-                    source = librosa.resample(source, orig_sr=self.model_samplerate, target_sr=self.sample_rate)
-                stems[stem_name] = self._prepare_numpy_stem(source[:, :input_frames].T)
+                source = self._prepare_source_for_output(self.spec_to_wav(spec).T)
+                stems[stem_name] = self._prepare_numpy_stem(source)
             return stems
 
         # Save and process the primary stem if needed
@@ -255,9 +256,7 @@ class VRSeparator(CommonSeparator):
 
                 self.primary_source = self.spec_to_wav(y_spec).T
                 self.logger.debug("Converting primary source spectrogram to waveform.")
-                if not self.model_samplerate == 44100:
-                    self.primary_source = librosa.resample(self.primary_source.T, orig_sr=self.model_samplerate, target_sr=44100).T
-                    self.logger.debug("Resampling primary source to 44100Hz.")
+                self.primary_source = self._prepare_source_for_output(self.primary_source)
 
             self.primary_stem_output_path = self.get_stem_output_path(self.primary_stem_name, custom_output_names)
 
@@ -273,9 +272,7 @@ class VRSeparator(CommonSeparator):
 
                 self.secondary_source = self.spec_to_wav(v_spec).T
                 self.logger.debug("Converting secondary source spectrogram to waveform.")
-                if not self.model_samplerate == 44100:
-                    self.secondary_source = librosa.resample(self.secondary_source.T, orig_sr=self.model_samplerate, target_sr=44100).T
-                    self.logger.debug("Resampling secondary source to 44100Hz.")
+                self.secondary_source = self._prepare_source_for_output(self.secondary_source)
 
             self.secondary_stem_output_path = self.get_stem_output_path(self.secondary_stem_name, custom_output_names)
 
@@ -302,6 +299,7 @@ class VRSeparator(CommonSeparator):
 
     def loading_mix(self, mix=None):
         X_wave, X_spec_s = {}, {}
+        self.model_wave_length = None
 
         bands_n = len(self.model_params.param["band"])
 
@@ -326,7 +324,16 @@ class VRSeparator(CommonSeparator):
                 else:
                     # Resample in memory exactly as librosa.load would for a file at self.sample_rate.
                     X_wave[d] = librosa.resample(mix, orig_sr=self.sample_rate, target_sr=bp["sr"], res_type=wav_resolution)
-                X_spec_s[d] = spec_utils.wave_to_spectrogram(X_wave[d], bp["hl"], bp["n_fft"], self.model_params, band=d, is_v51_model=self.is_vr_51_model)
+                self.model_wave_length = X_wave[d].shape[-1]
+                X_spec_s[d] = spec_utils.wave_to_spectrogram(
+                    X_wave[d],
+                    bp["hl"],
+                    bp["n_fft"],
+                    self.model_params,
+                    band=d,
+                    is_v51_model=self.is_vr_51_model,
+                    pad_to_hop=True,
+                )
 
                 if not np.any(X_wave[d]) and is_mp3:
                     X_wave[d] = rerun_mp3(audio_file, bp["sr"])
@@ -335,7 +342,15 @@ class VRSeparator(CommonSeparator):
                     X_wave[d] = np.asarray([X_wave[d], X_wave[d]])
             else:  # lower bands
                 X_wave[d] = librosa.resample(X_wave[d + 1], orig_sr=self.model_params.param["band"][d + 1]["sr"], target_sr=bp["sr"], res_type=wav_resolution)
-                X_spec_s[d] = spec_utils.wave_to_spectrogram(X_wave[d], bp["hl"], bp["n_fft"], self.model_params, band=d, is_v51_model=self.is_vr_51_model)
+                X_spec_s[d] = spec_utils.wave_to_spectrogram(
+                    X_wave[d],
+                    bp["hl"],
+                    bp["n_fft"],
+                    self.model_params,
+                    band=d,
+                    is_v51_model=self.is_vr_51_model,
+                    pad_to_hop=True,
+                )
 
             if d == bands_n and self.high_end_process:
                 self.input_high_end_h = (bp["n_fft"] // 2 - bp["crop_stop"]) + (self.model_params.param["pre_filter_stop"] - self.model_params.param["pre_filter_start"])
@@ -419,6 +434,17 @@ class VRSeparator(CommonSeparator):
         y_spec, v_spec = postprocess(mask, X_mag, X_phase)
 
         return y_spec, v_spec
+
+    def _prepare_source_for_output(self, source):
+        """Resample a source and align it to the configured output frame count."""
+        if self.model_wave_length is not None:
+            source = librosa.util.fix_length(source, size=self.model_wave_length, axis=0)
+        if self.model_samplerate != self.sample_rate:
+            source = librosa.resample(source.T, orig_sr=self.model_samplerate, target_sr=self.sample_rate).T
+            self.logger.debug(f"Resampling source to {self.sample_rate}Hz.")
+        if self.output_wave_length is not None:
+            source = librosa.util.fix_length(source, size=self.output_wave_length, axis=0)
+        return source
 
     def spec_to_wav(self, spec):
         if self.high_end_process and isinstance(self.input_high_end, np.ndarray) and self.input_high_end_h:

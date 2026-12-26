@@ -761,7 +761,7 @@ instrumental = stems["Instrumental"]
 - `normalization_threshold` and `amplification_threshold` apply as they do for file output.
 - `output_single_stem` limits the result to that stem. One difference from file output: for MDXC models with more than two stems, file output writes every stem by default even when `output_single_stem` is set, but `separate_numpy()` returns only the selected stem.
 - A single MDX, MDXC (including Roformer), VR or Demucs model is supported. Ensembles raise `NotImplementedError`, and `chunk_duration` does not apply.
-- VR models rebuild audio from STFT frames, so their stems can be a few milliseconds shorter than the input, as with file output.
+- VR stems preserve the input frame count at the separator's output sample rate.
 
 ## Parameters for the Separator class
 

@@ -13,8 +13,6 @@ from audio_separator.separator.execution_policy import FP32
 from audio_separator.separator.uvr_lib_v5.vr_network.model_param_init import ModelParameters
 
 MODEL_PARAMS_DIR = Path(vr_separator.__file__).resolve().parents[1] / "uvr_lib_v5" / "vr_network" / "modelparams"
-# VR rebuilds waveforms from STFT frames, so stems may end a few milliseconds early.
-MAX_LENGTH_DIFF = int(0.05 * 44100)
 
 
 def stereo_tone(frames=44100):
@@ -38,14 +36,14 @@ def make_vr_numpy_separator(tmp_path, monkeypatch):
     weights = tmp_path / "test.pth"
     weights.write_bytes(b"\0")
 
-    def make(param_name="1band_sr44100_hl512"):
-        separator = Separator(model_file_dir=tmp_path / "models", output_dir=tmp_path / "output", info_only=True)
+    def make(param_name="1band_sr44100_hl512", sample_rate=44100):
+        separator = Separator(model_file_dir=tmp_path / "models", output_dir=tmp_path / "output", sample_rate=sample_rate, info_only=True)
         model = VRSeparator.__new__(VRSeparator)
         model.logger = logging.getLogger(__name__)
         model.torch_device = torch.device("cpu")
         model.torch_device_mps = None
         model.effective_precision = FP32
-        model.sample_rate = 44100
+        model.sample_rate = sample_rate
         model.normalization_threshold = 0.9
         model.amplification_threshold = 0.0
         model.output_single_stem = None
@@ -79,25 +77,41 @@ def make_vr_numpy_separator(tmp_path, monkeypatch):
 
 
 # 2band_32000 runs at 32 kHz, which covers the in-memory input and output resampling.
-@pytest.mark.parametrize("param_name", ["1band_sr44100_hl512", "2band_32000"])
-def test_vr_numpy_returns_stereo_arrays_without_audio_io(make_vr_numpy_separator, param_name):
-    separator = make_vr_numpy_separator(param_name)
-    audio = stereo_tone()
+@pytest.mark.parametrize(("param_name", "sample_rate"), [("1band_sr44100_hl512", 44100), ("2band_32000", 48000)])
+def test_vr_numpy_returns_stereo_arrays_without_audio_io(make_vr_numpy_separator, param_name, sample_rate):
+    separator = make_vr_numpy_separator(param_name, sample_rate)
+    audio = stereo_tone(frames=4081)
     audio.flags.writeable = False
 
     stems = separator.separate_numpy(audio, 44100)
 
-    np.testing.assert_array_equal(audio, stereo_tone())
+    expected_frames = (len(audio) * sample_rate + 44100 - 1) // 44100
+    np.testing.assert_array_equal(audio, stereo_tone(frames=len(audio)))
     assert set(stems) == {"Instrumental", "Vocals"}
     for stem in stems.values():
-        assert stem.ndim == 2 and stem.shape[1] == 2
-        assert abs(stem.shape[0] - audio.shape[0]) <= MAX_LENGTH_DIFF
+        assert stem.shape == (expected_frames, 2)
         assert stem.dtype == np.float32
         assert np.isfinite(stem).all()
         assert np.any(stem)
         assert not np.shares_memory(stem, audio)
     assert not np.shares_memory(stems["Instrumental"], stems["Vocals"])
     separator.model_instance.inference_vr.assert_called_once()
+
+
+def test_vr_numpy_recovers_audio_after_last_complete_hop(make_vr_numpy_separator):
+    separator = make_vr_numpy_separator()
+    hop_length = 512
+    input_frames = hop_length * 8 - 1
+    audio = stereo_tone(frames=input_frames)
+    padded_audio = np.pad(audio, ((0, 1), (0, 0)))
+
+    stems = separator.separate_numpy(audio, 44100)
+    padded_stems = separator.separate_numpy(padded_audio, 44100)
+
+    for name, stem in stems.items():
+        assert stem.shape == audio.shape
+        assert np.any(np.abs(stem[-64:]) > 1e-4)
+        np.testing.assert_allclose(stem, padded_stems[name][:input_frames], atol=1e-6)
 
 
 # A 128-frame clip is shorter than one STFT hop, so without padding the stems would come back empty.
