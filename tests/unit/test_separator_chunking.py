@@ -37,6 +37,7 @@ class TestSeparatorChunking:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = "192k"
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -73,6 +74,7 @@ class TestSeparatorChunking:
 
         # Verify merge_chunks was called twice (once per stem)
         assert mock_chunker.merge_chunks.call_count == 2
+        assert [c.kwargs["bitrate"] for c in mock_chunker.merge_chunks.call_args_list] == ["192k", "192k"]
 
         # Verify output contains 2 files
         assert len(result) == 2
@@ -90,6 +92,7 @@ class TestSeparatorChunking:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -149,6 +152,7 @@ class TestSeparatorChunking:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -243,6 +247,7 @@ class TestSeparatorChunking:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -306,6 +311,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = "/original/output/dir"
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = "/original/model/output"
@@ -353,6 +359,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -391,6 +398,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -436,6 +444,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = "/original/output/dir"
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = "/original/model/output"
@@ -474,6 +483,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 15.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -513,6 +523,7 @@ class TestSeparatorChunkingLogic:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -588,6 +599,7 @@ class TestSeparatorChunkingEdgeCases:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -621,6 +633,7 @@ class TestSeparatorChunkingEdgeCases:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
@@ -664,6 +677,7 @@ class TestSeparatorChunkingEdgeCases:
         separator.logger = self.logger
         separator.output_dir = self.temp_dir
         separator.output_format = "WAV"
+        separator.output_bitrate = None
         separator.chunk_duration = 10.0
         separator.model_instance = Mock()
         separator.model_instance.output_dir = self.temp_dir
