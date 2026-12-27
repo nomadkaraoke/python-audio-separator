@@ -7,6 +7,7 @@ import pytest
 import os
 import tempfile
 import logging
+import shutil
 from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 from pydub import AudioSegment
@@ -324,6 +325,7 @@ class TestAudioChunkerEdgeCases:
                 shutil.rmtree(temp_dir)
 
 
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg is required for encoding and probing")
 class TestAudioChunkerFormats:
     """Chunk and merge formats, with real pydub and ffmpeg."""
 
