@@ -22,6 +22,9 @@ from audio_separator.separator.common_separator import CommonSeparator
         ("PCM_32", "FLAC", True, "PCM_24"),
         ("FLOAT", "FLAC", True, "PCM_24"),
         ("DOUBLE", "FLAC", True, "PCM_24"),
+        # PAF has no PCM_32 and VOC has no PCM_24 either
+        ("FLOAT", "PAF", True, "PCM_24"),
+        ("FLOAT", "VOC", True, "PCM_16"),
     ],
 )
 def test_vr_output_keeps_input_bit_depth(tmp_path, monkeypatch, input_subtype, output_format, use_soundfile, output_subtype):

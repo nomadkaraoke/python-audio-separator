@@ -461,7 +461,9 @@ class CommonSeparator:
             elif self.input_bit_depth == 24:
                 output_subtype = 'PCM_24'
             elif self.input_bit_depth == 32:
-                output_subtype = 'PCM_24' if stem_path.lower().endswith('.flac') else 'PCM_32'  # FLAC has no PCM_32
+                # Some containers have no PCM_32, for example FLAC
+                container = os.path.splitext(stem_path)[1][1:]
+                output_subtype = next((s for s in ('PCM_32', 'PCM_24') if sf.check_format(container, s)), 'PCM_16')
             else:
                 output_subtype = 'PCM_16'  # Default fallback
             self.logger.info(f"Using output subtype based on bit depth: {output_subtype}")
