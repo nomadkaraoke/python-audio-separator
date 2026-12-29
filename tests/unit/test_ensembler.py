@@ -78,6 +78,21 @@ def test_ensembler_ensemble_wav_uvr(logger):
     result = ensembler.ensemble([wav1, wav2])
     assert np.allclose(result, 0.0)
 
+@pytest.mark.parametrize("frames", [16, 480])
+def test_ensemble_wav_selects_each_time_chunk_across_both_channels(logger, frames):
+    # The quieter model changes halfway through. One of the louder model's
+    # channels is silent, but the two channels must always be selected together.
+    quiet = np.full((2, frames // 2), 0.25, dtype=np.float32)
+    loud = np.zeros_like(quiet)
+    loud[1] = 1.0
+    first = np.concatenate([quiet, loud], axis=1)
+    second = np.concatenate([loud, quiet], axis=1)
+
+    result = Ensembler(logger, algorithm="ensemble_wav").ensemble([first, second])
+
+    np.testing.assert_array_equal(result, np.full_like(first, 0.25))
+
+
 def test_ensembler_empty_list(logger):
     ensembler = Ensembler(logger)
     assert ensembler.ensemble([]) is None
